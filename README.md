@@ -123,7 +123,7 @@ To run it by hand instead, with
 [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later:
 
 ```sh
-export TAILSCALE_API_KEY=tskey-api-...
+export TF_VAR_tailscale_api_key=tskey-api-...
 cd tailscale
 terraform init
 terraform plan
@@ -137,8 +137,7 @@ Good to know:
 - No Terraform state is kept. Every run starts empty and adopts what the
   tailnet already has, so there is nothing to store or lose. The price is
   that nothing is ever deleted: a Service whose folder is gone stays defined
-  until it is deleted in the admin console. Every plan also lists each
-  Service as "will be created"; one that exists is updated in place.
+  until it is deleted in the admin console.
 - The repository is public and so are the workflow's logs. They show the
   policy file and the machine's node ID, nothing secret.
 - A tagged machine belongs to the tag, not to the person who logged it in.

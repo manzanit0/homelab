@@ -37,7 +37,7 @@ jobs:
       run:
         working-directory: tailscale
     env:
-      TAILSCALE_API_KEY: ${{ secrets.TAILSCALE_API_KEY }}
+      TF_VAR_tailscale_api_key: ${{ secrets.TAILSCALE_API_KEY }}
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
     steps:

@@ -5,7 +5,7 @@
 # .github/workflows/tailscale.yml applies it on every push that touches it.
 # To run it by hand:
 #
-#   export TAILSCALE_API_KEY=tskey-api-...
+#   export TF_VAR_tailscale_api_key=tskey-api-...
 #   terraform init
 #   terraform plan     # shows every change against the live tailnet
 #   terraform apply
@@ -24,13 +24,23 @@ terraform {
       source  = "tailscale/tailscale"
       version = "~> 0.30"
     }
+    http = {
+      source  = "hashicorp/http"
+      version = "~> 3.5"
+    }
   }
 }
 
-# Credentials come from the environment: TAILSCALE_API_KEY, or
-# TAILSCALE_OAUTH_CLIENT_ID and TAILSCALE_OAUTH_CLIENT_SECRET. The tailnet is
-# the one the credential belongs to.
-provider "tailscale" {}
+variable "tailscale_api_key" {
+  description = "A Tailscale API access token, from Settings, Keys in the admin console. Set it as TF_VAR_tailscale_api_key."
+  type        = string
+  sensitive   = true
+}
+
+# The tailnet is the one the token belongs to.
+provider "tailscale" {
+  api_key = var.tailscale_api_key
+}
 
 variable "machine" {
   description = "Hostname of the homelab machine on the tailnet."
@@ -167,10 +177,6 @@ resource "tailscale_device_key" "homelab" {
 
 # With no state, Terraform would treat all of these as new and overwrite them
 # unseen. Importing them on every run makes `plan` show what would change.
-#
-# A Service is the exception: one that does not exist yet cannot be imported,
-# so every run shows each Service as "will be created". Creating one that
-# exists updates it in place.
 
 import {
   to = tailscale_acl.policy
@@ -197,4 +203,35 @@ import {
   for_each = local.machines
   to       = tailscale_device_key.homelab[each.key]
   id       = each.key
+}
+
+# A Service can only be imported once it exists, and one that exists cannot
+# be created again. So ask the tailnet which Services it has, and import
+# those of ours that are among them; the rest get created.
+data "http" "services" {
+  url = "https://api.tailscale.com/api/v2/tailnet/-/vip-services"
+
+  request_headers = {
+    Authorization = "Bearer ${var.tailscale_api_key}"
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = self.status_code == 200
+      error_message = "Listing the tailnet's Services failed with HTTP ${self.status_code}."
+    }
+  }
+}
+
+locals {
+  existing_services = toset([
+    for service in jsondecode(data.http.services.response_body).vipServices :
+    trimprefix(service.name, "svc:")
+  ])
+}
+
+import {
+  for_each = setintersection(local.existing_services, keys(local.services))
+  to       = tailscale_service.this[each.key]
+  id       = "svc:${each.key}"
 }
