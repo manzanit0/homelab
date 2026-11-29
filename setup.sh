@@ -119,11 +119,8 @@ install_docker() {
   enable_service docker
   enable_service containerd
 
-  # Let the person who ran sudo use docker without it.
-  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] && ! id -nG "$SUDO_USER" | grep -qw docker; then
-    log "adding $SUDO_USER to the docker group (takes effect on next login)"
-    usermod -aG docker "$SUDO_USER"
-  fi
+  # Nobody is added to the docker group: membership is root without a
+  # password. Use `sudo docker ...`, which asks for one.
 }
 
 # -- tailscale ----------------------------------------------------------------
@@ -183,8 +180,6 @@ disable_sleep() {
   systemctl mask "${todo[@]}"
 }
 
-# -- watchdog -----------------------------------------------------------------
-
 # write_file PATH MODE: install stdin at PATH unless it already has exactly
 # that content. Succeeds when it wrote the file, fails when nothing changed.
 write_file() {
@@ -198,6 +193,62 @@ write_file() {
   install -m "$mode" "$tmp" "$path"
   rm -f "$tmp"
 }
+
+# -- security updates ---------------------------------------------------------
+
+# auto_updates: have the OS install its own security updates every day. Only
+# the distribution's packages are covered: not Docker, Tailscale or the
+# service images. It never reboots the machine, so a new kernel waits for the
+# next reboot.
+auto_updates() {
+  if ! have apt-get; then
+    warn "not a Debian or Ubuntu host: skipping automatic security updates"
+    return
+  fi
+
+  if ! dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q 'install ok installed'; then
+    log "installing unattended-upgrades"
+    DEBIAN_FRONTEND=noninteractive apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q unattended-upgrades
+  fi
+
+  # Its own file, sorted after the package's 20auto-upgrades: the last value
+  # apt reads wins, and the package is free to rewrite its own file.
+  if write_file /etc/apt/apt.conf.d/99homelab-auto-upgrades 644 <<'EOF'
+// Written by homelab's setup.sh.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+  then
+    log "turned on automatic security updates"
+  else
+    log "automatic security updates already on"
+  fi
+
+  enable_service apt-daily.timer
+  enable_service apt-daily-upgrade.timer
+}
+
+# -- service account ----------------------------------------------------------
+
+# service_account: services run as an unprivileged `homelab` account, not as
+# root, so a service that gets broken into holds no privileges on the host. It
+# has no password, home or shell. Compose files run their containers as it
+# with `user: "${HOMELAB_UID}:${HOMELAB_GID}"`.
+service_account() {
+  if id homelab >/dev/null 2>&1; then
+    log "service account homelab already exists"
+  else
+    log "creating the homelab service account"
+    useradd --system --user-group --no-create-home --home-dir /nonexistent \
+      --shell /usr/sbin/nologin homelab
+  fi
+  HOMELAB_UID="$(id -u homelab)"
+  HOMELAB_GID="$(id -g homelab)"
+  export HOMELAB_UID HOMELAB_GID
+}
+
+# -- watchdog -----------------------------------------------------------------
 
 # install_watchdog: a restart policy only reacts to a container that exits.
 # One that stays alive but stops answering is marked `unhealthy` by its
@@ -295,7 +346,10 @@ deploy() {
   [[ -f "$dir/compose.yaml" ]] || die "no services/$name/compose.yaml"
 
   log "$name: deploying"
-  mkdir -p "$HOMELAB_DATA/$name"
+  # Created for the service account, so a container running as it can write
+  # there and nobody else can read it. A folder already there is left as it is.
+  [[ -d "$HOMELAB_DATA/$name" ]] \
+    || install -d -m 750 -o homelab -g homelab "$HOMELAB_DATA/$name"
   docker compose -p "homelab-$name" --project-directory "$dir" -f "$dir/compose.yaml" \
     up -d --pull always --remove-orphans
   expose "$name" "$dir"
@@ -323,7 +377,9 @@ deploy_services() {
 install_docker
 install_tailscale
 disable_sleep
+auto_updates
 install_watchdog
+service_account
 mkdir -p "$HOMELAB_DATA"
 deploy_services "$@"
 

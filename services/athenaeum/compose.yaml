@@ -10,6 +10,15 @@ services:
     # explicit `docker stop` keeps it down.
     restart: unless-stopped
 
+    # Runs as the unprivileged `homelab` account that setup.sh creates, not as
+    # root, with no Linux capabilities and no way to gain any. setup.sh sets
+    # both variables; without them compose refuses to start it as root.
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
     ports:
       # Loopback only: the LAN cannot reach it, `tailscale serve` does (see the
       # `serve` file next to this one, whose local port must match this one).
@@ -23,6 +32,7 @@ services:
 
     volumes:
       # Library, database and the MEGA session key live here, on the host.
+      # setup.sh creates the folder owned by the `homelab` account.
       - ${HOMELAB_DATA:-/srv/homelab}/athenaeum:/data
 
     logging:

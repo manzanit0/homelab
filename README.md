@@ -55,8 +55,8 @@ they are; an update stops with an error if tracked files were edited on
 the machine.
 
 It then installs Docker and Tailscale, turns off suspend and hibernate,
-installs the watchdog described under [Staying up](#staying-up), and
-deploys every service. Steps already
+turns on automatic security updates, installs the watchdog described under
+[Staying up](#staying-up), and deploys every service. Steps already
 done are skipped, so run it whenever you like: after pushing a change,
 after adding a service, or to pull newer images.
 
@@ -95,7 +95,8 @@ services/<name>/.env          secrets, git-ignored (optional)
 
 Each service is its own compose project (`homelab-<name>`), so one failing or
 being removed never affects another. Its data lives in
-`$HOMELAB_DATA/<name>`, which `setup.sh` creates.
+`$HOMELAB_DATA/<name>`, which `setup.sh` creates, owned by the `homelab`
+account described under [Privileges](#privileges).
 
 Athenaeum is at `services/athenaeum`, running
 `ghcr.io/manzanit0/athenaeum:latest`. It listens on `127.0.0.1:9000` and is
@@ -111,6 +112,9 @@ are in `/srv/homelab/athenaeum`.
      myapp:
        image: example/myapp:1.2.3
        restart: unless-stopped
+       user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+       cap_drop: [ALL]
+       security_opt: ["no-new-privileges:true"]
        ports:
          - "127.0.0.1:9100:80"          # loopback only
        volumes:
@@ -152,10 +156,31 @@ are in `/srv/homelab/athenaeum`.
   needs a `healthcheck` (Athenaeum's image has one) for this to apply.
   See what it did with `journalctl -u homelab-watchdog`.
 
+## Privileges
+
+- **Services do not run as root.** `setup.sh` creates a `homelab` account
+  with no password, home or shell, and passes its ids to compose as
+  `HOMELAB_UID` and `HOMELAB_GID`. A service runs as it through the `user`,
+  `cap_drop` and `security_opt` lines shown under
+  [Adding a service](#adding-a-service). An image that has to start as root,
+  or needs a port below 1024, leaves those lines out or adds back the
+  capability it needs.
+- **Data folders belong to `homelab`.** `setup.sh` creates
+  `$HOMELAB_DATA/<name>` for it, closed to other accounts, and leaves a
+  folder that already exists as it is. To hand an existing one over:
+  `sudo chown -R homelab: /srv/homelab/<name>`.
+- **Docker needs `sudo`.** Nobody is put in the `docker` group, because
+  membership is root without a password. Use `sudo docker ps`,
+  `sudo docker logs athenaeum` and so on.
+- **The OS updates itself.** `setup.sh` turns on `unattended-upgrades`,
+  which installs Ubuntu's security updates daily. It does not update Docker
+  or Tailscale and never reboots the machine, so a new kernel takes effect
+  at the next reboot.
+
 ## Notes
 
 - Removing a service folder does not stop its containers or remove its
-  `tailscale serve` mapping. Use `docker compose -p homelab-<name> down` and
-  `tailscale serve --https=<port> off`.
+  `tailscale serve` mapping. Use `sudo docker compose -p homelab-<name> down`
+  and `sudo tailscale serve --https=<port> off`.
 - Athenaeum has no sign-in. Binding to loopback and publishing through
   Tailscale is what keeps it private; do not change the port to `0.0.0.0`.
