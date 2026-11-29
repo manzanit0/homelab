@@ -1,0 +1,32 @@
+# Athenaeum, a self-hosted ebook library. https://github.com/manzanit0/athenaeum
+#
+# Re-running setup.sh pulls the tag again, which picks up a newer image.
+services:
+  athenaeum:
+    image: ghcr.io/manzanit0/athenaeum:latest
+    container_name: athenaeum
+
+    # Brings it back after a crash, a daemon restart or a reboot. Only an
+    # explicit `docker stop` keeps it down.
+    restart: unless-stopped
+
+    ports:
+      # Loopback only: the LAN cannot reach it, `tailscale serve` does (see the
+      # `serve` file next to this one, whose local port must match this one).
+      # Athenaeum has no sign-in, so this is what keeps it private.
+      - "127.0.0.1:9000:8080"
+
+    env_file:
+      # Optional ATHENAEUM_SECRET and ANTHROPIC_API_KEY; see .env.example.
+      - path: .env
+        required: false
+
+    volumes:
+      # Library, database and the MEGA session key live here, on the host.
+      - ${HOMELAB_DATA:-/srv/homelab}/athenaeum:/data
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

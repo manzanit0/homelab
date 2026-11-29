@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+#
+# Sets up a homelab host: Docker, Tailscale, and every service under services/.
+#
+#   curl -fsSL https://raw.githubusercontent.com/manzanit0/homelab/master/setup.sh | sudo bash
+#   curl -fsSL .../setup.sh | sudo bash -s -- athenaeum     # only the named services
+#
+#   ./setup.sh               # the same, from a checkout of the repository
+#   ./setup.sh athenaeum
+#
+# Piped from curl it has no services/ folder beside it, so it first clones the
+# repository into HOMELAB_DIR, or updates the clone already there, and then
+# runs the setup.sh of that clone.
+#
+# It is idempotent: run it again after pushing changes, adding a service, or
+# to pull newer images. Anything already in place is left alone.
+#
+# Environment (all optional):
+#   TS_AUTHKEY     Tailscale auth key, for a first-time unattended `tailscale up`.
+#                  Without it, `tailscale up` prints a login URL to open.
+#   TS_HOSTNAME    Name this machine gets on the tailnet (first login only).
+#   HOMELAB_DATA   Where services keep their data. Default: /srv/homelab.
+#   HOMELAB_REPO   Repository cloned when piped from curl.
+#                  Default: https://github.com/manzanit0/homelab.git.
+#   HOMELAB_DIR    Where that clone lives. Default: /opt/homelab.
+#
+# A service is a folder under services/ holding a compose.yaml. See README.md.
+
+set -euo pipefail
+
+{ # Braces make bash read the whole script before running any of it, so a
+  # download cut short runs nothing and no command can swallow the rest.
+
+export HOMELAB_DATA="${HOMELAB_DATA:-/srv/homelab}"
+HOMELAB_REPO="${HOMELAB_REPO:-https://github.com/manzanit0/homelab.git}"
+HOMELAB_DIR="${HOMELAB_DIR:-/opt/homelab}"
+
+log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# -- preflight ----------------------------------------------------------------
+
+[[ "$(uname -s)" == "Linux" ]] || die "this script provisions a Linux host; run it on the homelab machine"
+
+# Piped from curl there is no script file: nothing to re-run under sudo, and no
+# services/ folder next to it.
+piped=1
+[[ -f "${BASH_SOURCE[0]:-}" ]] && piped=0
+
+if [[ $EUID -ne 0 ]]; then
+  [[ $piped -eq 0 ]] || die "run it as root: curl -fsSL <url of setup.sh> | sudo bash"
+  have sudo || die "run as root, or install sudo"
+  exec sudo --preserve-env=TS_AUTHKEY,TS_HOSTNAME,HOMELAB_DATA,HOMELAB_REPO,HOMELAB_DIR \
+    bash "${BASH_SOURCE[0]}" "$@"
+fi
+
+have curl || die "curl is required"
+
+# fetch_checkout: clone the repository into HOMELAB_DIR, or bring the clone
+# there up to date. Files git ignores, such as a service's .env, are kept.
+fetch_checkout() {
+  if ! have git; then
+    have apt-get || die "git is required"
+    log "installing git"
+    DEBIAN_FRONTEND=noninteractive apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
+  fi
+
+  if [[ -d "$HOMELAB_DIR/.git" ]]; then
+    log "updating $HOMELAB_DIR"
+    git -C "$HOMELAB_DIR" pull --ff-only --quiet \
+      || die "could not update $HOMELAB_DIR: it has local changes or no longer follows $HOMELAB_REPO"
+  elif [[ -e "$HOMELAB_DIR" && -n "$(ls -A "$HOMELAB_DIR" 2>/dev/null)" ]]; then
+    die "$HOMELAB_DIR exists and is not a clone of the homelab repository"
+  else
+    log "cloning $HOMELAB_REPO into $HOMELAB_DIR"
+    git clone --quiet "$HOMELAB_REPO" "$HOMELAB_DIR"
+  fi
+}
+
+if [[ $piped -eq 1 ]]; then
+  fetch_checkout
+  exec bash "$HOMELAB_DIR/setup.sh" "$@"
+fi
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# download_and_run URL: fetch an installer to a file, then run it. Kept apart
+# from a `curl | sh` so a dropped connection cannot run half a script.
+download_and_run() {
+  local tmp
+  tmp="$(mktemp)"
+  curl -fsSL "$1" -o "$tmp"
+  sh "$tmp"
+  rm -f "$tmp"
+}
+
+# enable_service NAME: start NAME now and on every boot. A no-op on hosts
+# without systemd, where the package's own init takes care of it.
+enable_service() {
+  if have systemctl && [[ -d /run/systemd/system ]]; then
+    systemctl enable --now "$1"
+  fi
+}
+
+# -- docker -------------------------------------------------------------------
+
+install_docker() {
+  if have docker && docker compose version >/dev/null 2>&1; then
+    log "docker already installed ($(docker --version))"
+  else
+    log "installing docker"
+    download_and_run https://get.docker.com
+  fi
+
+  # Containers only come back after a reboot if the daemon does.
+  enable_service docker
+  enable_service containerd
+
+  # Let the person who ran sudo use docker without it.
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] && ! id -nG "$SUDO_USER" | grep -qw docker; then
+    log "adding $SUDO_USER to the docker group (takes effect on next login)"
+    usermod -aG docker "$SUDO_USER"
+  fi
+}
+
+# -- tailscale ----------------------------------------------------------------
+
+tailscale_running() {
+  tailscale status --json 2>/dev/null | grep -q '"BackendState": "Running"'
+}
+
+install_tailscale() {
+  if have tailscale; then
+    log "tailscale already installed ($(tailscale version | head -n1))"
+  else
+    log "installing tailscale"
+    download_and_run https://tailscale.com/install.sh
+  fi
+  enable_service tailscaled
+
+  if tailscale_running; then
+    log "tailscale already connected"
+    return
+  fi
+
+  log "connecting to tailscale"
+  local args=(up) keyfile=""
+  [[ -n "${TS_HOSTNAME:-}" ]] && args+=("--hostname=$TS_HOSTNAME")
+  if [[ -n "${TS_AUTHKEY:-}" ]]; then
+    # Via a file so the key never shows up in the process list.
+    keyfile="$(mktemp)"
+    chmod 600 "$keyfile"
+    printf '%s' "$TS_AUTHKEY" >"$keyfile"
+    args+=("--auth-key=file:$keyfile")
+  fi
+  tailscale "${args[@]}" || { [[ -z "$keyfile" ]] || rm -f "$keyfile"; die "tailscale up failed"; }
+  [[ -z "$keyfile" ]] || rm -f "$keyfile"
+}
+
+# -- watchdog -----------------------------------------------------------------
+
+# write_file PATH MODE: install stdin at PATH unless it already has exactly
+# that content. Succeeds when it wrote the file, fails when nothing changed.
+write_file() {
+  local path="$1" mode="$2" tmp
+  tmp="$(mktemp)"
+  cat >"$tmp"
+  if [[ -f "$path" ]] && cmp -s "$tmp" "$path"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  install -m "$mode" "$tmp" "$path"
+  rm -f "$tmp"
+}
+
+# install_watchdog: a restart policy only reacts to a container that exits.
+# One that stays alive but stops answering is marked `unhealthy` by its
+# healthcheck and then left alone. A systemd timer restarts those once a
+# minute. Only containers with a restart policy are touched, so one stopped
+# or run by hand on purpose is not.
+install_watchdog() {
+  if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+    warn "no systemd: skipping the watchdog, hung containers will not be restarted"
+    return
+  fi
+
+  local changed=0
+  write_file /usr/local/bin/homelab-watchdog 755 <<'EOF' && changed=1
+#!/bin/sh
+# Installed by homelab's setup.sh. Restarts unhealthy containers that have a
+# restart policy.
+docker ps --filter health=unhealthy --format '{{.ID}} {{.Names}}' |
+while read -r id name; do
+  policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$id")"
+  case "$policy" in "" | no) continue ;; esac
+  echo "restarting unhealthy container $name"
+  docker restart "$id" >/dev/null
+done
+EOF
+
+  write_file /etc/systemd/system/homelab-watchdog.service 644 <<'EOF' && changed=1
+[Unit]
+Description=Restart unhealthy Docker containers
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/homelab-watchdog
+EOF
+
+  write_file /etc/systemd/system/homelab-watchdog.timer 644 <<'EOF' && changed=1
+[Unit]
+Description=Check for unhealthy Docker containers every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  if [[ $changed -eq 1 ]]; then
+    log "installed the container watchdog"
+    systemctl daemon-reload
+  else
+    log "container watchdog already installed"
+  fi
+  enable_service homelab-watchdog.timer
+}
+
+# -- services -----------------------------------------------------------------
+
+# expose NAME DIR: publish the service on the tailnet according to DIR/serve.
+# Each non-comment line is "<https|http> <tailnet port> <local port>". The
+# local side is always 127.0.0.1, so the service is not reachable from the LAN
+# and the tailnet is the only way in. Re-applying an identical mapping is a
+# no-op for `tailscale serve`.
+expose() {
+  local name="$1" file="$2/serve" scheme tsport local_port _
+  [[ -f "$file" ]] || return 0
+
+  while read -r scheme tsport local_port _ || [[ -n "${scheme:-}" ]]; do
+    [[ -z "${scheme:-}" || "$scheme" == \#* ]] && { scheme=""; continue; }
+    case "$scheme" in
+      https | http) ;;
+      *) warn "$name: bad line in serve file (scheme must be http or https): $scheme $tsport $local_port"; scheme=""; continue ;;
+    esac
+    [[ "$tsport" =~ ^[0-9]+$ && "$local_port" =~ ^[0-9]+$ ]] \
+      || { warn "$name: bad ports in serve file: $tsport $local_port"; scheme=""; continue; }
+
+    log "$name: tailnet $scheme:$tsport -> 127.0.0.1:$local_port"
+    # `timeout` because serve waits for a human when HTTPS is not enabled on
+    # the tailnet yet; that should be a warning, not a hang.
+    if ! timeout 60 tailscale serve --bg "--$scheme=$tsport" "http://127.0.0.1:$local_port"; then
+      warn "$name: tailscale serve failed. For https, enable HTTPS certificates for your tailnet at https://login.tailscale.com/admin/dns and re-run."
+    fi
+    scheme=""
+  done <"$file"
+}
+
+# deploy NAME: pull the service's images, bring it up, then publish it. Every
+# service runs images from a registry; nothing is built on the host. `up -d`
+# only touches containers whose config or image changed, so this is cheap when
+# nothing did.
+deploy() {
+  local name="$1" dir="$ROOT/services/$1"
+  [[ -f "$dir/compose.yaml" ]] || die "no services/$name/compose.yaml"
+
+  log "$name: deploying"
+  mkdir -p "$HOMELAB_DATA/$name"
+  docker compose -p "homelab-$name" --project-directory "$dir" -f "$dir/compose.yaml" \
+    up -d --pull always --remove-orphans
+  expose "$name" "$dir"
+}
+
+deploy_services() {
+  local names=("$@") dir
+  if [[ ${#names[@]} -eq 0 ]]; then
+    for dir in "$ROOT"/services/*/; do
+      [[ -f "$dir/compose.yaml" ]] && names+=("$(basename "$dir")")
+    done
+  fi
+  [[ ${#names[@]} -gt 0 ]] || { warn "no services found under $ROOT/services"; return; }
+
+  local name failed=()
+  for name in "${names[@]}"; do
+    # One broken service must not stop the others from coming up.
+    ( deploy "$name" ) || failed+=("$name")
+  done
+  [[ ${#failed[@]} -eq 0 ]] || die "failed to deploy: ${failed[*]}"
+}
+
+# -- main ---------------------------------------------------------------------
+
+install_docker
+install_tailscale
+install_watchdog
+mkdir -p "$HOMELAB_DATA"
+deploy_services "$@"
+
+log "done"
+tailscale serve status 2>/dev/null || true
+
+exit 0
+}

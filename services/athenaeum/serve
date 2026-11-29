@@ -1,0 +1,3 @@
+# <https|http> <tailnet port> <local port>
+# Published at https://<this-machine>.<tailnet>.ts.net/
+https 443 9000
