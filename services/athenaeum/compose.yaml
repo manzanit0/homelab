@@ -31,9 +31,10 @@ services:
         required: false
 
     volumes:
-      # Library, database and the MEGA session key live here, on the host.
-      # setup.sh creates the folder owned by the `homelab` account.
-      - ${HOMELAB_DATA:-/srv/homelab}/athenaeum:/data
+      # Library, database and the MEGA session key live here, on the host:
+      # /mnt/Datos/athenaeum/data unless HOMELAB_DATA says otherwise. setup.sh
+      # creates the folder owned by the `homelab` account.
+      - ${HOMELAB_DATA:?deploy with setup.sh}/athenaeum/data:/data
 
     logging:
       driver: json-file

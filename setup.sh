@@ -19,7 +19,8 @@
 #   TS_AUTHKEY     Tailscale auth key, for a first-time unattended `tailscale up`.
 #                  Without it, `tailscale up` prints a login URL to open.
 #   TS_HOSTNAME    Name this machine gets on the tailnet (first login only).
-#   HOMELAB_DATA   Where services keep their data. Default: /srv/homelab.
+#   HOMELAB_DATA   Where services keep their data. Default: /mnt/Datos, the
+#                  machine's second disk.
 #   HOMELAB_REPO   Repository cloned when piped from curl.
 #                  Default: https://github.com/manzanit0/homelab.git.
 #   HOMELAB_DIR    Where that clone lives. Default: /opt/homelab.
@@ -31,7 +32,7 @@ set -euo pipefail
 { # Braces make bash read the whole script before running any of it, so a
   # download cut short runs nothing and no command can swallow the rest.
 
-export HOMELAB_DATA="${HOMELAB_DATA:-/srv/homelab}"
+export HOMELAB_DATA="${HOMELAB_DATA:-/mnt/Datos}"
 HOMELAB_REPO="${HOMELAB_REPO:-https://github.com/manzanit0/homelab.git}"
 HOMELAB_DIR="${HOMELAB_DIR:-/opt/homelab}"
 
@@ -248,6 +249,33 @@ service_account() {
   export HOMELAB_UID HOMELAB_GID
 }
 
+# -- data disk ----------------------------------------------------------------
+
+# data_disk: when HOMELAB_DATA is a disk of its own, listed in /etc/fstab, it
+# has to be mounted. Without it every service would start with an empty
+# folder on the system disk, where the mount point is. That holds at boot
+# too, so Docker is made to wait for the disk and to stay down without it.
+data_disk() {
+  if findmnt --fstab -n -M "$HOMELAB_DATA" >/dev/null 2>&1 && ! mountpoint -q "$HOMELAB_DATA"; then
+    die "$HOMELAB_DATA is not mounted. Mount it (sudo mount $HOMELAB_DATA) and run this again"
+  fi
+  mkdir -p "$HOMELAB_DATA"
+
+  if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+    return
+  fi
+  mkdir -p /etc/systemd/system/docker.service.d
+  if write_file /etc/systemd/system/docker.service.d/homelab-data.conf 644 <<EOF
+# Written by homelab's setup.sh.
+[Unit]
+RequiresMountsFor=$HOMELAB_DATA
+EOF
+  then
+    log "docker now waits for $HOMELAB_DATA when the machine boots"
+    systemctl daemon-reload
+  fi
+}
+
 # -- watchdog -----------------------------------------------------------------
 
 # install_watchdog: a restart policy only reacts to a container that exits.
@@ -337,21 +365,45 @@ expose() {
   done <"$file"
 }
 
+# compose NAME ARGS...: run docker compose for the service NAME.
+compose() {
+  local name="$1" dir="$ROOT/services/$1"
+  shift
+  docker compose -p "homelab-$name" --project-directory "$dir" -f "$dir/compose.yaml" "$@"
+}
+
+# data_folders NAME: create the service's folder, HOMELAB_DATA/NAME, and every
+# folder beneath it that its compose file mounts. They are created for the
+# service account, so a container running as it can write there and nobody
+# else can read them; Docker would create a missing one owned by root. A
+# folder already there is left as it is.
+data_folders() {
+  local name="$1" base="$HOMELAB_DATA/$1" sources src
+  [[ -d "$base" ]] || install -d -m 750 -o homelab -g homelab "$base" || return 1
+
+  # `config` prints the file with variables filled in and every mount in its
+  # long form, one `source:` line each.
+  sources="$(compose "$name" config | sed -n 's/^ *source: //p')" || return 1
+  while IFS= read -r src; do
+    [[ "$src" == "$base"/* && ! -e "$src" ]] || continue
+    install -d -m 750 -o homelab -g homelab "$src" || return 1
+  done <<<"$sources"
+}
+
 # deploy NAME: pull the service's images, bring it up, then publish it. Every
 # service runs images from a registry; nothing is built on the host. `up -d`
 # only touches containers whose config or image changed, so this is cheap when
 # nothing did.
+#
+# Each step returns on failure by hand: deploy_services calls this on the left
+# of `||`, where bash ignores `set -e`.
 deploy() {
   local name="$1" dir="$ROOT/services/$1"
   [[ -f "$dir/compose.yaml" ]] || die "no services/$name/compose.yaml"
 
   log "$name: deploying"
-  # Created for the service account, so a container running as it can write
-  # there and nobody else can read it. A folder already there is left as it is.
-  [[ -d "$HOMELAB_DATA/$name" ]] \
-    || install -d -m 750 -o homelab -g homelab "$HOMELAB_DATA/$name"
-  docker compose -p "homelab-$name" --project-directory "$dir" -f "$dir/compose.yaml" \
-    up -d --pull always --remove-orphans
+  data_folders "$name" || return 1
+  compose "$name" up -d --pull always --remove-orphans || return 1
   expose "$name" "$dir"
 }
 
@@ -380,7 +432,7 @@ disable_sleep
 auto_updates
 install_watchdog
 service_account
-mkdir -p "$HOMELAB_DATA"
+data_disk
 deploy_services "$@"
 
 log "done"

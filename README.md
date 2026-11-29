@@ -73,7 +73,7 @@ and a pinned one is left as it is. For a private registry, run
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HOMELAB_DATA` | `/srv/homelab` | Parent of every service's data folder. |
+| `HOMELAB_DATA` | `/mnt/Datos` | Parent of every service's data folder: the machine's second disk. |
 | `TS_AUTHKEY` | none | Tailscale auth key for a non-interactive login. |
 | `TS_HOSTNAME` | system hostname | Name on the tailnet, used at first login. |
 | `HOMELAB_REPO` | `https://github.com/manzanit0/homelab.git` | Repository cloned when piped from curl. |
@@ -96,12 +96,18 @@ services/<name>/.env          secrets, git-ignored (optional)
 Each service is its own compose project (`homelab-<name>`), so one failing or
 being removed never affects another. Its data lives in
 `$HOMELAB_DATA/<name>`, which `setup.sh` creates, owned by the `homelab`
-account described under [Privileges](#privileges).
+account described under [Privileges](#privileges). It also creates any
+folder beneath that one which the compose file mounts.
+
+`HOMELAB_DATA` is a disk of its own, mounted through `/etc/fstab`.
+`setup.sh` refuses to deploy while it is not mounted, and makes Docker wait
+for it at boot and stay down without it. Otherwise every service would
+start with an empty folder on the system disk.
 
 Athenaeum is at `services/athenaeum`, running
 `ghcr.io/manzanit0/athenaeum:latest`. It listens on `127.0.0.1:9000` and is
 published at `https://<machine>.<tailnet>.ts.net/`. Its books and database
-are in `/srv/homelab/athenaeum`.
+are in `/mnt/Datos/athenaeum/data`.
 
 ## Adding a service
 
@@ -118,7 +124,7 @@ are in `/srv/homelab/athenaeum`.
        ports:
          - "127.0.0.1:9100:80"          # loopback only
        volumes:
-         - ${HOMELAB_DATA:-/srv/homelab}/myapp:/data
+         - ${HOMELAB_DATA:?deploy with setup.sh}/myapp/data:/data
        logging:
          driver: json-file
          options: { max-size: 10m, max-file: "3" }
@@ -168,7 +174,7 @@ are in `/srv/homelab/athenaeum`.
 - **Data folders belong to `homelab`.** `setup.sh` creates
   `$HOMELAB_DATA/<name>` for it, closed to other accounts, and leaves a
   folder that already exists as it is. To hand an existing one over:
-  `sudo chown -R homelab: /srv/homelab/<name>`.
+  `sudo chown -R homelab: /mnt/Datos/<name>`.
 - **Docker needs `sudo`.** Nobody is put in the `docker` group, because
   membership is root without a password. Use `sudo docker ps`,
   `sudo docker logs athenaeum` and so on.
