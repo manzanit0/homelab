@@ -19,6 +19,9 @@
 #   TS_AUTHKEY     Tailscale auth key, for a first-time unattended `tailscale up`.
 #                  Without it, `tailscale up` prints a login URL to open.
 #   TS_HOSTNAME    Name this machine gets on the tailnet (first login only).
+#   TS_TAGS        Tailscale tags it logs in with (first login only). Services
+#                  can only be published by a tagged machine. Default:
+#                  tag:homelab, which the tailnet policy file must define.
 #   HOMELAB_DATA   Where services keep their data. Default: /mnt/Datos, the
 #                  machine's second disk.
 #   HOMELAB_REPO   Repository cloned when piped from curl.
@@ -35,6 +38,7 @@ set -euo pipefail
 export HOMELAB_DATA="${HOMELAB_DATA:-/mnt/Datos}"
 HOMELAB_REPO="${HOMELAB_REPO:-https://github.com/manzanit0/homelab.git}"
 HOMELAB_DIR="${HOMELAB_DIR:-/opt/homelab}"
+TS_TAGS="${TS_TAGS-tag:homelab}"
 
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -53,7 +57,7 @@ piped=1
 if [[ $EUID -ne 0 ]]; then
   [[ $piped -eq 0 ]] || die "run it as root: curl -fsSL <url of setup.sh> | sudo bash"
   have sudo || die "run as root, or install sudo"
-  exec sudo --preserve-env=TS_AUTHKEY,TS_HOSTNAME,HOMELAB_DATA,HOMELAB_REPO,HOMELAB_DIR \
+  exec sudo --preserve-env=TS_AUTHKEY,TS_HOSTNAME,TS_TAGS,HOMELAB_DATA,HOMELAB_REPO,HOMELAB_DIR \
     bash "${BASH_SOURCE[0]}" "$@"
 fi
 
@@ -130,6 +134,13 @@ tailscale_running() {
   tailscale status --json 2>/dev/null | grep -q '"BackendState": "Running"'
 }
 
+# tailscale_tagged: whether this machine is on the tailnet under a tag, not
+# under the person who logged it in. Only a tagged machine may host Tailscale
+# Services. Without its peers, the status holds a "Tags" key only for itself.
+tailscale_tagged() {
+  tailscale status --json --peers=false 2>/dev/null | grep -q '"Tags"'
+}
+
 install_tailscale() {
   if have tailscale; then
     log "tailscale already installed ($(tailscale version | head -n1))"
@@ -147,6 +158,7 @@ install_tailscale() {
   log "connecting to tailscale"
   local args=(up) keyfile=""
   [[ -n "${TS_HOSTNAME:-}" ]] && args+=("--hostname=$TS_HOSTNAME")
+  [[ -n "$TS_TAGS" ]] && args+=("--advertise-tags=$TS_TAGS")
   if [[ -n "${TS_AUTHKEY:-}" ]]; then
     # Via a file so the key never shows up in the process list.
     keyfile="$(mktemp)"
@@ -154,7 +166,10 @@ install_tailscale() {
     printf '%s' "$TS_AUTHKEY" >"$keyfile"
     args+=("--auth-key=file:$keyfile")
   fi
-  tailscale "${args[@]}" || { [[ -z "$keyfile" ]] || rm -f "$keyfile"; die "tailscale up failed"; }
+  tailscale "${args[@]}" || {
+    [[ -z "$keyfile" ]] || rm -f "$keyfile"
+    die "tailscale up failed. If it refused the tag, define $TS_TAGS in the tailnet policy file first: see 'Tailscale setup' in README.md"
+  }
   [[ -z "$keyfile" ]] || rm -f "$keyfile"
 }
 
@@ -342,9 +357,24 @@ EOF
 # local side is always 127.0.0.1, so the service is not reachable from the LAN
 # and the tailnet is the only way in. Re-applying an identical mapping is a
 # no-op for `tailscale serve`.
+#
+# It is published as the Tailscale Service svc:NAME, which gives it a name of
+# its own on the tailnet, NAME.<tailnet>.ts.net, apart from the machine's.
+# That takes three things done once in the admin console, described under
+# "Tailscale setup" in README.md: this machine has a tag, the Service is
+# defined there, and this machine is approved as its host.
 expose() {
   local name="$1" file="$2/serve" scheme tsport local_port _
   [[ -f "$file" ]] || return 0
+
+  if [[ ! "$name" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+    warn "$name: not published. The folder name becomes its name on the tailnet, so use only a-z, 0-9 and -"
+    return 0
+  fi
+  if ! tailscale_tagged; then
+    warn "$name: not published. This machine has no Tailscale tag yet: see 'Tailscale setup' in README.md"
+    return 0
+  fi
 
   while read -r scheme tsport local_port _ || [[ -n "${scheme:-}" ]]; do
     [[ -z "${scheme:-}" || "$scheme" == \#* ]] && { scheme=""; continue; }
@@ -355,11 +385,12 @@ expose() {
     [[ "$tsport" =~ ^[0-9]+$ && "$local_port" =~ ^[0-9]+$ ]] \
       || { warn "$name: bad ports in serve file: $tsport $local_port"; scheme=""; continue; }
 
-    log "$name: tailnet $scheme:$tsport -> 127.0.0.1:$local_port"
-    # `timeout` because serve waits for a human when HTTPS is not enabled on
-    # the tailnet yet; that should be a warning, not a hang.
-    if ! timeout 60 tailscale serve --bg "--$scheme=$tsport" "http://127.0.0.1:$local_port"; then
-      warn "$name: tailscale serve failed. For https, enable HTTPS certificates for your tailnet at https://login.tailscale.com/admin/dns and re-run."
+    log "$name: svc:$name $scheme:$tsport -> 127.0.0.1:$local_port"
+    # `timeout` and `--yes` because serve can wait for a human, for one when
+    # HTTPS is not enabled on the tailnet yet; that should be a warning, not
+    # a hang.
+    if ! timeout 60 tailscale serve --service="svc:$name" --yes "--$scheme=$tsport" "http://127.0.0.1:$local_port"; then
+      warn "$name: tailscale serve failed. Check 'Tailscale setup' in README.md: HTTPS certificates are enabled, and the Service svc:$name is defined in the admin console."
     fi
     scheme=""
   done <"$file"

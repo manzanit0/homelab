@@ -1,0 +1,58 @@
+# Applies tailscale/main.tf to the tailnet: its settings, its policy file, a
+# Tailscale Service for every service in this repository, and the homelab
+# machine's tag. See "Tailscale setup" in README.md.
+#
+# It needs one repository secret, TAILSCALE_API_KEY: an API access token from
+# the Tailscale admin console (Settings, Keys). Those expire within 90 days;
+# when this starts failing to authenticate, generate a new one and update the
+# secret.
+#
+# This repository is public and so are these logs. The plan they show holds
+# the policy file and the machine's node ID, nothing secret.
+name: Tailscale
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - tailscale/**
+      - services/*/serve
+      - .github/workflows/tailscale.yml
+  # The "Run workflow" button, for instance after the machine first joins
+  # the tailnet, when nothing in the repository changed.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time: two would overwrite each other's policy file.
+concurrency:
+  group: tailscale
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tailscale
+    env:
+      TAILSCALE_API_KEY: ${{ secrets.TAILSCALE_API_KEY }}
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "~1.14"
+          terraform_wrapper: false
+
+      # The lock file pins the provider; refuse anything it does not list.
+      - run: terraform init -lockfile=readonly
+
+      # No state is stored between runs: every run adopts what the tailnet
+      # has, plans against it and applies exactly that plan.
+      - run: terraform plan -out=tfplan
+
+      - run: terraform apply tfplan

@@ -1,1 +1,6 @@
 .env
+
+# Terraform: downloaded providers, and state, which names devices and people.
+.terraform/
+*.tfstate
+*.tfstate.*

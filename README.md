@@ -60,8 +60,10 @@ turns on automatic security updates, installs the watchdog described under
 done are skipped, so run it whenever you like: after pushing a change,
 after adding a service, or to pull newer images.
 
-- **First run:** `tailscale up` prints a login URL. For an unattended run,
-  pass an auth key: `curl ... | sudo TS_AUTHKEY=tskey-... bash`.
+- **First run:** do the [Tailscale setup](#tailscale-setup) beforehand.
+  `tailscale up` then prints a login URL and joins the tailnet as
+  `tag:homelab`. For an unattended run, pass an auth key:
+  `curl ... | sudo TS_AUTHKEY=tskey-... bash`.
 - **Some services only:** `curl ... | sudo bash -s -- athenaeum`.
 - **From a checkout:** `sudo ./setup.sh` and `sudo ./setup.sh athenaeum` do
   the same with the files in that checkout, and fetch nothing.
@@ -76,12 +78,77 @@ and a pinned one is left as it is. For a private registry, run
 | `HOMELAB_DATA` | `/mnt/Datos` | Parent of every service's data folder: the machine's second disk. |
 | `TS_AUTHKEY` | none | Tailscale auth key for a non-interactive login. |
 | `TS_HOSTNAME` | system hostname | Name on the tailnet, used at first login. |
+| `TS_TAGS` | `tag:homelab` | Tailscale tags the machine logs in with, used at first login. |
 | `HOMELAB_REPO` | `https://github.com/manzanit0/homelab.git` | Repository cloned when piped from curl. |
 | `HOMELAB_DIR` | `/opt/homelab` | Where that clone lives. |
 
-Tailscale HTTPS must be enabled for the tailnet (admin console, DNS page) for
-`https` entries to work. Use `http` in a service's `serve` file if you would
-rather not.
+## Tailscale setup
+
+Each service gets a name of its own on the tailnet,
+`https://<name>.<tailnet>.ts.net/`, through
+[Tailscale Services](https://tailscale.com/docs/features/tailscale-services).
+The tailnet has to be set up for that, and the Terraform configuration in
+`tailscale/` does it:
+
+- turns on MagicDNS and HTTPS certificates;
+- defines a Tailscale Service for every folder under `services/` that has a
+  `serve` file, with the tailnet ports that file lists;
+- writes the tailnet policy file: it defines `tag:homelab`, lets a machine
+  with that tag host those Services without an approval click, and lets
+  everybody's devices reach them;
+- puts `tag:homelab` on the machine and turns off its key expiry. Only a
+  tagged machine can host a Service.
+
+GitHub Actions applies it: `.github/workflows/tailscale.yml` runs on every
+push to `master` that changes `tailscale/`, a service's `serve` file or the
+workflow itself, and from the "Run workflow" button on the repository's
+Actions page. Each run prints its plan, the changes against the live
+tailnet, and then applies it.
+
+It needs one repository secret, `TAILSCALE_API_KEY`: an API access token
+from the [admin console](https://login.tailscale.com/admin/settings/keys),
+under Settings, Keys. Those expire within 90 days. When the workflow starts
+failing to authenticate, generate a new one and update the secret.
+
+When it runs:
+
+- **A service is added or its `serve` file changes:** the push runs it. Let
+  it finish before running `setup.sh`.
+- **A new machine joins the tailnet:** the tag has to exist first, so the
+  workflow has to have run once before `setup.sh` logs the machine in. Then
+  press "Run workflow" to have it find the machine and turn off its key
+  expiry.
+
+To run it by hand instead, with
+[Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later:
+
+```sh
+export TAILSCALE_API_KEY=tskey-api-...
+cd tailscale
+terraform init
+terraform plan
+terraform apply
+```
+
+Good to know:
+
+- The policy file is replaced whole. Anything edited in the admin console
+  that is not in `tailscale/main.tf` is lost on the next run.
+- No Terraform state is kept. Every run starts empty and adopts what the
+  tailnet already has, so there is nothing to store or lose. The price is
+  that nothing is ever deleted: a Service whose folder is gone stays defined
+  until it is deleted in the admin console. Every plan also lists each
+  Service as "will be created"; one that exists is updated in place.
+- The repository is public and so are the workflow's logs. They show the
+  policy file and the machine's node ID, nothing secret.
+- A tagged machine belongs to the tag, not to the person who logged it in.
+  The policy lets every device reach everything, as a new tailnet does, so
+  nothing else changes. To let some devices reach one service and not the
+  rest, narrow the rules in `tailscale/main.tf`.
+- Devices need Tailscale 1.94 or later to reach a Service without extra
+  settings.
+- While the tailnet is not set up, `setup.sh` still deploys a service and
+  warns that it is not published.
 
 ## Layout
 
@@ -91,6 +158,7 @@ setup.sh                      provisions the host, deploys every service
 services/<name>/compose.yaml  the service (required)
 services/<name>/serve         how to publish it on the tailnet (optional)
 services/<name>/.env          secrets, git-ignored (optional)
+tailscale/main.tf             the tailnet's settings, applied by GitHub Actions
 ```
 
 Each service is its own compose project (`homelab-<name>`), so one failing or
@@ -106,7 +174,7 @@ start with an empty folder on the system disk.
 
 Athenaeum is at `services/athenaeum`, running
 `ghcr.io/manzanit0/athenaeum:latest`. It listens on `127.0.0.1:9000` and is
-published at `https://<machine>.<tailnet>.ts.net/`. Its books and database
+published at `https://athenaeum.<tailnet>.ts.net/`. Its books and database
 are in `/mnt/Datos/athenaeum/data`.
 
 ## Adding a service
@@ -133,14 +201,19 @@ are in `/mnt/Datos/athenaeum/data`.
 2. To reach it over Tailscale, add `services/<name>/serve`:
 
    ```
-   https 8443 9100
+   https 443 9100
    ```
 
-   The machine has one name on the tailnet, so each service takes its own
-   tailnet port (443, 8443, 10000 are the ports Tailscale serves over
-   HTTPS), and its own local port.
+   That is `<https|http> <tailnet port> <local port>`. The service is
+   published at `https://<name>.<tailnet>.ts.net/`, a name of its own, so
+   every service can use port 443. Only the local port has to differ from
+   the other services'. The folder name becomes that name, so keep it to
+   `a-z`, `0-9` and `-`.
 
-3. Push, then run the `setup.sh` command from step 2 again.
+3. Push. That defines its Tailscale Service, through the workflow under
+   [Tailscale setup](#tailscale-setup); wait for it to finish.
+
+4. Run the `setup.sh` command from step 2 again.
 
 ## Staying up
 
@@ -185,8 +258,9 @@ are in `/mnt/Datos/athenaeum/data`.
 
 ## Notes
 
-- Removing a service folder does not stop its containers or remove its
-  `tailscale serve` mapping. Use `sudo docker compose -p homelab-<name> down`
-  and `sudo tailscale serve --https=<port> off`.
+- Removing a service folder does not stop its containers or stop publishing
+  it. Use `sudo docker compose -p homelab-<name> down` and
+  `sudo tailscale serve clear svc:<name>`, then delete the Service in the
+  Tailscale admin console.
 - Athenaeum has no sign-in. Binding to loopback and publishing through
   Tailscale is what keeps it private; do not change the port to `0.0.0.0`.
