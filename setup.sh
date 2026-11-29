@@ -403,21 +403,47 @@ compose() {
   docker compose -p "homelab-$name" --project-directory "$dir" -f "$dir/compose.yaml" "$@"
 }
 
-# data_folders NAME: create the service's folder, HOMELAB_DATA/NAME, and every
-# folder beneath it that its compose file mounts. They are created for the
-# service account, so a container running as it can write there and nobody
-# else can read them; Docker would create a missing one owned by root. A
-# folder already there is left as it is.
+# secrets NAME: on the first deploy, create the service's .env from its
+# .env.example, with a random secret in place of each <generate>. The .env is
+# readable by root only and git ignores it. One already there is left alone.
+secrets() {
+  local dir="$ROOT/services/$1" line secret
+  [[ -f "$dir/.env.example" && ! -e "$dir/.env" ]] || return 0
+
+  log "$1: creating .env from .env.example"
+  (
+    umask 077
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      # Comments keep the word, so the file still explains itself.
+      while [[ "$line" != \#* && "$line" == *"<generate>"* ]]; do
+        secret="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" || exit 1
+        line="${line/<generate>/$secret}"
+      done
+      printf '%s\n' "$line"
+    done <"$dir/.env.example" >"$dir/.env"
+  ) || return 1
+}
+
+# data_folders NAME: create every folder under HOMELAB_DATA that the
+# service's compose file mounts. They are created for the service account, so
+# a container running as it can write there and nobody else can read them;
+# Docker would create a missing one owned by root. A folder already there is
+# left as it is.
 data_folders() {
-  local name="$1" base="$HOMELAB_DATA/$1" sources src
-  [[ -d "$base" ]] || install -d -m 750 -o homelab -g homelab "$base" || return 1
+  local name="$1" sources src dir part parts
 
   # `config` prints the file with variables filled in and every mount in its
   # long form, one `source:` line each.
   sources="$(compose "$name" config | sed -n 's/^ *source: //p')" || return 1
   while IFS= read -r src; do
-    [[ "$src" == "$base"/* && ! -e "$src" ]] || continue
-    install -d -m 750 -o homelab -g homelab "$src" || return 1
+    [[ "$src" == "$HOMELAB_DATA"/* ]] || continue
+    # One level at a time, so the folders in between are created the same way.
+    dir="$HOMELAB_DATA"
+    IFS=/ read -ra parts <<<"${src#"$HOMELAB_DATA"/}"
+    for part in "${parts[@]}"; do
+      dir="$dir/$part"
+      [[ -e "$dir" ]] || install -d -m 750 -o homelab -g homelab "$dir" || return 1
+    done
   done <<<"$sources"
 }
 
@@ -433,6 +459,7 @@ deploy() {
   [[ -f "$dir/compose.yaml" ]] || die "no services/$name/compose.yaml"
 
   log "$name: deploying"
+  secrets "$name" || return 1
   data_folders "$name" || return 1
   compose "$name" up -d --pull always --remove-orphans || return 1
   expose "$name" "$dir"
@@ -464,6 +491,15 @@ auto_updates
 install_watchdog
 service_account
 data_disk
+
+# The tailnet's DNS suffix, such as tail1234.ts.net, for the compose file of
+# a service that has to know its own address: <name>.$HOMELAB_TAILNET.
+HOMELAB_TAILNET="$(tailscale status --json --peers=false 2>/dev/null \
+  | sed -n 's/.*"MagicDNSSuffix": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+export HOMELAB_TAILNET
+[[ -n "$HOMELAB_TAILNET" ]] \
+  || warn "the tailnet has no MagicDNS name; a service that needs its own address will not deploy"
+
 deploy_services "$@"
 
 log "done"

@@ -157,15 +157,30 @@ bootstrap.sh                  once, on the machine: admin user and SSH access
 setup.sh                      provisions the host, deploys every service
 services/<name>/compose.yaml  the service (required)
 services/<name>/serve         how to publish it on the tailnet (optional)
-services/<name>/.env          secrets, git-ignored (optional)
+services/<name>/.env.example  template for its secrets (optional)
+services/<name>/.env          its secrets, on the machine only, git-ignored
 tailscale/main.tf             the tailnet's settings, applied by GitHub Actions
 ```
 
 Each service is its own compose project (`homelab-<name>`), so one failing or
-being removed never affects another. Its data lives in
-`$HOMELAB_DATA/<name>`, which `setup.sh` creates, owned by the `homelab`
-account described under [Privileges](#privileges). It also creates any
-folder beneath that one which the compose file mounts.
+being removed never affects another. Its data lives wherever its compose
+file mounts under `$HOMELAB_DATA`, by convention `$HOMELAB_DATA/<name>`.
+`setup.sh` creates those folders, owned by the `homelab` account described
+under [Privileges](#privileges).
+
+`setup.sh` hands every compose file these variables:
+
+| Variable | Holds |
+| --- | --- |
+| `HOMELAB_DATA` | The data disk, `/mnt/Datos`. |
+| `HOMELAB_UID`, `HOMELAB_GID` | The `homelab` account, for `user:`. |
+| `HOMELAB_TAILNET` | The tailnet's DNS suffix, so a service that has to know its own address can write `<name>.${HOMELAB_TAILNET}`. |
+
+A service with passwords keeps them in `services/<name>/.env`, which
+compose reads. On the first deploy `setup.sh` creates it from
+`.env.example`, putting a random secret in place of each `<generate>`. It
+is readable by root only and never leaves the machine:
+`sudo cat /opt/homelab/services/<name>/.env`.
 
 `HOMELAB_DATA` is a disk of its own, mounted through `/etc/fstab`.
 `setup.sh` refuses to deploy while it is not mounted, and makes Docker wait
@@ -176,6 +191,12 @@ Athenaeum is at `services/athenaeum`, running
 `ghcr.io/manzanit0/athenaeum:latest`. It listens on `127.0.0.1:9000` and is
 published at `https://athenaeum.<tailnet>.ts.net/`. Its books and database
 are in `/mnt/Datos/athenaeum/data`.
+
+Nextcloud is at `services/files`: Nextcloud 35, a PostgreSQL database and a
+container for its background jobs. It listens on `127.0.0.1:9001` and is
+published at `https://files.<tailnet>.ts.net/`. Everything it stores is in
+`/mnt/Datos/nextcloud-files`. The first sign-in is the `admin` account whose
+password is in its `.env`; change it, then create an account per person.
 
 ## Adding a service
 
@@ -209,6 +230,10 @@ are in `/mnt/Datos/athenaeum/data`.
    every service can use port 443. Only the local port has to differ from
    the other services'. The folder name becomes that name, so keep it to
    `a-z`, `0-9` and `-`.
+
+   If it needs passwords, add `services/<name>/.env.example` with a line
+   such as `DB_PASSWORD=<generate>`, and use `${DB_PASSWORD}` in the compose
+   file.
 
 3. Push. That defines its Tailscale Service, through the workflow under
    [Tailscale setup](#tailscale-setup); wait for it to finish.
