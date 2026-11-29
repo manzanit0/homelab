@@ -160,6 +160,29 @@ install_tailscale() {
   [[ -z "$keyfile" ]] || rm -f "$keyfile"
 }
 
+# -- sleep --------------------------------------------------------------------
+
+# disable_sleep: a desktop install suspends the machine when it sits idle,
+# which takes every service offline. Masking the sleep targets stops anything
+# from suspending or hibernating it: the idle timer, the power button, a menu.
+disable_sleep() {
+  if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+    return
+  fi
+
+  local target todo=()
+  for target in sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
+    [[ "$(systemctl is-enabled "$target" 2>/dev/null || true)" == masked ]] || todo+=("$target")
+  done
+
+  if [[ ${#todo[@]} -eq 0 ]]; then
+    log "suspend and hibernate already disabled"
+    return
+  fi
+  log "disabling suspend and hibernate"
+  systemctl mask "${todo[@]}"
+}
+
 # -- watchdog -----------------------------------------------------------------
 
 # write_file PATH MODE: install stdin at PATH unless it already has exactly
@@ -299,6 +322,7 @@ deploy_services() {
 
 install_docker
 install_tailscale
+disable_sleep
 install_watchdog
 mkdir -p "$HOMELAB_DATA"
 deploy_services "$@"

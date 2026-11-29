@@ -54,8 +54,9 @@ command again. Files git ignores, such as a service's `.env`, stay where
 they are; an update stops with an error if tracked files were edited on
 the machine.
 
-It then installs Docker and Tailscale, installs the watchdog described
-under [Staying up](#staying-up), and deploys every service. Steps already
+It then installs Docker and Tailscale, turns off suspend and hibernate,
+installs the watchdog described under [Staying up](#staying-up), and
+deploys every service. Steps already
 done are skipped, so run it whenever you like: after pushing a change,
 after adding a service, or to pull newer images.
 
@@ -137,6 +138,13 @@ are in `/srv/homelab/athenaeum`.
   out-of-memory kill or a Docker restart.
 - `setup.sh` enables the `docker` and `tailscaled` systemd units, so
   everything comes back after a reboot.
+- `setup.sh` masks the systemd sleep targets, so a desktop install cannot
+  suspend or hibernate the machine when it sits idle. To undo it:
+  `sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target`.
+- Coming back after a power cut is a firmware setting that no script can
+  change. Set it once by hand: enter the BIOS setup at boot and set the
+  option for what happens when power returns (named along the lines of
+  "AC power loss" or "restore on AC power loss") to power on.
 - Docker restarts crashed containers but not ones that are alive and
   unhealthy (a hung process still passing as running). `setup.sh` installs
   `homelab-watchdog` and a systemd timer that runs it every minute and
