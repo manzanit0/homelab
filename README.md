@@ -207,6 +207,25 @@ which only OpenCloud's page uses. The two containers talk to each other
 over a Docker network that `files` creates and `office` joins, so `files`
 is deployed first.
 
+Navidrome is at `services/music`, a music server for the browser and for
+Subsonic apps on a phone. It listens on `127.0.0.1:9003` and is published
+at `https://music.<tailnet>.ts.net/`. Whoever opens that page first creates
+the admin account. Its database is in `/mnt/Datos/navidrome`. The music
+itself is read, never written, from the folder `MUSIC_FOLDER` in its `.env`:
+`/mnt/Heritage/Musica`, on a USB disk. That disk is mounted through this
+line in `/etc/fstab`:
+
+```
+UUID=6546-0C99 /mnt/Heritage exfat ro,nofail,nosuid,nodev,noexec,x-systemd.before=docker.service,x-systemd.device-timeout=30s 0 0
+```
+
+`nofail` lets the machine boot without the disk, and `x-systemd.before`
+makes Docker wait for it, up to the timeout, so the music is there when
+Navidrome starts. Booted without the disk, Navidrome stays down and
+everything else runs. Unplugged while running, Navidrome stays up but
+cannot play anything. Either way, after plugging it back in:
+`sudo mount -a && sudo docker restart navidrome`.
+
 ## Adding a service
 
 1. Create `services/<name>/compose.yaml`:
