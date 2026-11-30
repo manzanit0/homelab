@@ -177,9 +177,10 @@ under [Privileges](#privileges).
 
 A service with passwords keeps them in `services/<name>/.env`, which
 compose reads. On the first deploy `setup.sh` creates it from
-`.env.example`, putting a random secret in place of each `<generate>`. It
-is readable by root only and never leaves the machine:
-`sudo cat /opt/homelab/services/<name>/.env`.
+`.env.example`, putting a random secret in place of each `<generate>`.
+After that it never changes what is there, and only adds a variable the
+example has gained. It is readable by root only and never leaves the
+machine: `sudo cat /opt/homelab/services/<name>/.env`.
 
 `HOMELAB_DATA` is a disk of its own, mounted through `/etc/fstab`.
 `setup.sh` refuses to deploy while it is not mounted, and makes Docker wait
@@ -191,11 +192,20 @@ Athenaeum is at `services/athenaeum`, running
 published at `https://athenaeum.<tailnet>.ts.net/`. Its books and database
 are in `/mnt/Datos/athenaeum/data`.
 
-Nextcloud is at `services/files`: Nextcloud 35, a PostgreSQL database and a
-container for its background jobs. It listens on `127.0.0.1:9001` and is
-published at `https://files.<tailnet>.ts.net/`. Everything it stores is in
-`/mnt/Datos/nextcloud-files`. The first sign-in is the `admin` account whose
-password is in its `.env`; change it, then create an account per person.
+OpenCloud is at `services/files`, for the family's files. It listens on
+`127.0.0.1:9001` and is published at `https://files.<tailnet>.ts.net/`.
+It has no database: everything it stores is plain files in
+`/mnt/Datos/opencloud`, so a copy of that folder made while OpenCloud is
+stopped, keeping extended attributes, is a complete backup. The first
+sign-in is the `admin` account whose password is in its `.env`; create an
+account per person from there.
+
+Collabora Online is at `services/office`. It opens office documents in the
+browser for OpenCloud and stores nothing itself. It listens on
+`127.0.0.1:9002` and is published at `https://office.<tailnet>.ts.net/`,
+which only OpenCloud's page uses. The two containers talk to each other
+over a Docker network that `files` creates and `office` joins, so `files`
+is deployed first.
 
 ## Adding a service
 

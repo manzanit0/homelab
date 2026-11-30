@@ -1,103 +1,89 @@
-# Nextcloud, for the family's files. https://nextcloud.com
+# OpenCloud, for the family's files. https://opencloud.eu
 #
 # Published at https://files.<tailnet>.ts.net/ (see the `serve` file). Its
-# data is in $HOMELAB_DATA/nextcloud-files:
-#   app/   Nextcloud itself, its apps and its config
-#   data/  everybody's files
-#   db/    the PostgreSQL database
+# data is in $HOMELAB_DATA/opencloud:
+#   config/  the configuration, with the secrets OpenCloud generates for
+#            itself on the first start
+#   data/    everybody's files, under storage/users, and OpenCloud's own
+#            state. There is no database.
 #
-# Passwords are in .env, which setup.sh creates from .env.example on the
-# first deploy. The first sign-in is the admin account named there:
+# The first sign-in is the `admin` account. Its password is in .env, which
+# setup.sh creates from .env.example on the first deploy:
 #   sudo cat /opt/homelab/services/files/.env
 #
-# Upgrading: Nextcloud only upgrades one major version at a time, so raise
-# the image tag by one (35 -> 36) and run setup.sh, never more.
-
-# Every container runs as the unprivileged `homelab` account that setup.sh
-# creates, not as root, with no Linux capabilities and no way to gain any.
-x-unprivileged: &unprivileged
-  restart: unless-stopped
-  user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
-  cap_drop:
-    - ALL
-  security_opt:
-    - no-new-privileges:true
-  logging:
-    driver: json-file
-    options:
-      max-size: 10m
-      max-file: "3"
-
-x-nextcloud: &nextcloud
-  image: nextcloud:35-apache
-  volumes:
-    - ${HOMELAB_DATA:?deploy with setup.sh}/nextcloud-files/app:/var/www/html
-    - ${HOMELAB_DATA:?deploy with setup.sh}/nextcloud-files/data:/var/www/html/data
-  environment:
-    POSTGRES_HOST: db
-    POSTGRES_DB: nextcloud
-    POSTGRES_USER: nextcloud
-    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing from .env}
-    # Only used by the very first start, which installs Nextcloud.
-    NEXTCLOUD_ADMIN_USER: ${NEXTCLOUD_ADMIN_USER:?missing from .env}
-    NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD:?missing from .env}
-    # Nextcloud refuses requests for a host name it does not know, and builds
-    # its links from these. Tailscale ends the HTTPS connection and passes
-    # plain HTTP on, arriving from one of Docker's own addresses.
-    NEXTCLOUD_TRUSTED_DOMAINS: files.${HOMELAB_TAILNET:?deploy with setup.sh}
-    OVERWRITEHOST: files.${HOMELAB_TAILNET:?deploy with setup.sh}
-    OVERWRITEPROTOCOL: https
-    OVERWRITECLIURL: https://files.${HOMELAB_TAILNET:?deploy with setup.sh}
-    TRUSTED_PROXIES: 172.16.0.0/12 192.168.0.0/16
+# Office documents open in Collabora, which is the `office` service next to
+# this one. Without it everything else here still works.
+#
+# Upgrading: the tag follows OpenCloud 9, so setup.sh picks up its fixes. For
+# the next major version, read its release notes, then raise the tag.
 
 services:
-  nextcloud:
-    <<: [*unprivileged, *nextcloud]
-    container_name: nextcloud
-    depends_on:
-      db:
-        condition: service_healthy
+  opencloud:
+    image: opencloudeu/opencloud:9
+    container_name: opencloud
+    restart: unless-stopped
+    # The unprivileged `homelab` account that setup.sh creates, not root, with
+    # no Linux capabilities and no way to gain any.
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # `init` writes the configuration on the first start. On every later one
+    # it fails because the file is there, which is expected. `--insecure no`
+    # answers the one question it would otherwise stop to ask: certificates
+    # stay checked.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - "opencloud init --insecure no || true; exec opencloud server"
+    # OpenCloud checks every sign-in against its own public address, so the
+    # container has to resolve files.<tailnet>.ts.net. Only Tailscale's own
+    # DNS server knows that name. It answers for everything else as well.
+    dns:
+      - 100.100.100.100
+    environment:
+      OC_URL: https://files.${HOMELAB_TAILNET:?deploy with setup.sh}
+      # Tailscale ends the HTTPS connection and passes plain HTTP on.
+      PROXY_TLS: "false"
+      PROXY_HTTP_ADDR: 0.0.0.0:9200
+      # Only used by the very first start, which creates the account.
+      IDM_ADMIN_PASSWORD: ${OPENCLOUD_ADMIN_PASSWORD:?missing from .env}
+      # The browser may only embed pages from the addresses listed in
+      # csp.yaml, which reads Collabora's from COLLABORA_DOMAIN.
+      PROXY_CSP_CONFIG_FILE_LOCATION: /csp.yaml
+      COLLABORA_DOMAIN: office.${HOMELAB_TAILNET:?deploy with setup.sh}
+      # The link to Collabora, which OpenCloud calls "collaboration". The two
+      # talk to each other directly, over the network at the bottom of this
+      # file; only the browser uses Collabora's public address.
+      OC_ADD_RUN_SERVICES: collaboration
+      COLLABORATION_APP_NAME: CollaboraOnline
+      COLLABORATION_APP_PRODUCT: Collabora
+      COLLABORATION_APP_ADDR: http://collabora:9980
+      COLLABORATION_APP_ICON: https://office.${HOMELAB_TAILNET:?deploy with setup.sh}/favicon.ico
+      COLLABORATION_HTTP_ADDR: 0.0.0.0:9300
+      COLLABORATION_WOPI_SRC: http://opencloud:9300
     ports:
       # Loopback only: the LAN cannot reach it, `tailscale serve` does. The
       # local port must match the one in the `serve` file.
-      - "127.0.0.1:9001:80"
+      - "127.0.0.1:9001:9200"
+    volumes:
+      - ${HOMELAB_DATA:?deploy with setup.sh}/opencloud/config:/etc/opencloud
+      - ${HOMELAB_DATA:?deploy with setup.sh}/opencloud/data:/var/lib/opencloud
+      - ./csp.yaml:/csp.yaml:ro
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost/status.php"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9200/.well-known/openid-configuration"]
       interval: 30s
       timeout: 10s
       retries: 3
-      # The first start installs Nextcloud, which takes a few minutes.
-      start_period: 10m
+      start_period: 2m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
-  # Nextcloud's background jobs: notifications, clean-up, emptying the trash.
-  # It runs them every five minutes, as the Nextcloud documentation asks.
-  # The image's own cron needs root, so this is a plain loop.
-  cron:
-    <<: [*unprivileged, *nextcloud]
-    container_name: nextcloud-cron
-    depends_on:
-      nextcloud:
-        condition: service_healthy
-    entrypoint:
-      - sh
-      - -c
-      - "trap 'exit 0' TERM INT; while true; do php -f /var/www/html/cron.php; sleep 300 & wait $$!; done"
-
-  db:
-    <<: *unprivileged
-    # A major version of PostgreSQL cannot read another's files: changing
-    # this number takes a dump and a restore, not just a new tag.
-    image: postgres:17
-    container_name: nextcloud-db
-    environment:
-      POSTGRES_DB: nextcloud
-      POSTGRES_USER: nextcloud
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing from .env}
-    volumes:
-      - ${HOMELAB_DATA:?deploy with setup.sh}/nextcloud-files/db:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "nextcloud", "-d", "nextcloud"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 1m
+# Named, so the `office` service can join it and reach OpenCloud by name.
+networks:
+  default:
+    name: homelab-files

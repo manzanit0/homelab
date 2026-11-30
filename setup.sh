@@ -405,22 +405,31 @@ compose() {
 
 # secrets NAME: on the first deploy, create the service's .env from its
 # .env.example, with a random secret in place of each <generate>. The .env is
-# readable by root only and git ignores it. One already there is left alone.
+# readable by root only and git ignores it. On later deploys nothing in it is
+# changed; a variable the example has gained since is added at the end.
 secrets() {
   local dir="$ROOT/services/$1" line secret
-  [[ -f "$dir/.env.example" && ! -e "$dir/.env" ]] || return 0
+  [[ -f "$dir/.env.example" ]] || return 0
 
-  log "$1: creating .env from .env.example"
+  local first=1
+  [[ -e "$dir/.env" ]] && first=0
+  [[ $first -eq 0 ]] || log "$1: creating .env from .env.example"
   (
     umask 077
     while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ $first -eq 0 ]]; then
+        # Only variables, and only the ones the .env does not set yet.
+        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
+        ! grep -q "^${line%%=*}=" "$dir/.env" || continue
+        log "$1: adding ${line%%=*} to .env"
+      fi
       # Comments keep the word, so the file still explains itself.
       while [[ "$line" != \#* && "$line" == *"<generate>"* ]]; do
         secret="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" || exit 1
         line="${line/<generate>/$secret}"
       done
-      printf '%s\n' "$line"
-    done <"$dir/.env.example" >"$dir/.env"
+      printf '%s\n' "$line" >>"$dir/.env"
+    done <"$dir/.env.example"
   ) || return 1
 }
 

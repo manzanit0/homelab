@@ -1,0 +1,117 @@
+# Collabora Online, which opens office documents in the browser for OpenCloud
+# (the `files` service). https://www.collaboraonline.com
+#
+# Published at https://office.<tailnet>.ts.net/ (see the `serve` file).
+# Nobody visits that address themselves: OpenCloud shows the editor from it
+# in a frame. Collabora stores nothing; documents stay in OpenCloud.
+#
+# It joins the network of `files`, so deploy that one first. setup.sh does,
+# because it goes through the services in alphabetical order.
+#
+# Its admin page is https://office.<tailnet>.ts.net/browser/dist/admin/admin.html
+# with the account in .env, which setup.sh creates from .env.example:
+#   sudo cat /opt/homelab/services/office/.env
+
+services:
+  collabora:
+    image: collabora/code:latest
+    container_name: collabora
+    restart: unless-stopped
+    # The image runs as its own unprivileged account, `cool`, and refuses to
+    # run as any other, so there is no `user:` line here.
+    #
+    # Collabora opens each document in a sandbox. With no capabilities it
+    # builds that with Landlock, which Linux has had since 5.13, and logs a
+    # few errors at start about the two stronger kinds it tried first. If
+    # documents fail to open on a kernel without Landlock, add CHOWN, FOWNER
+    # and SYS_CHROOT under `cap_add` and remove `no-new-privileges`.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      proof-key:
+        condition: service_completed_successfully
+    environment:
+      # The only address Collabora accepts documents from: OpenCloud, reached
+      # directly over the network they share.
+      aliasgroup1: http://opencloud:9300
+      username: ${COLLABORA_ADMIN_USER:?missing from .env}
+      password: ${COLLABORA_ADMIN_PASSWORD:?missing from .env}
+      # Tailscale ends the HTTPS connection and passes plain HTTP on, so
+      # Collabora serves HTTP but writes https:// links to its public name.
+      # Only OpenCloud's page may show the editor in a frame. Home mode drops
+      # the welcome screen and feedback prompts; it allows 10 documents open
+      # at once.
+      extra_params: >-
+        --o:ssl.enable=false
+        --o:ssl.termination=true
+        --o:server_name=office.${HOMELAB_TAILNET:?deploy with setup.sh}
+        --o:net.frame_ancestors=files.${HOMELAB_TAILNET:?deploy with setup.sh}
+        --o:welcome.enable=false
+        --o:home_mode.enable=true
+    ports:
+      # Loopback only: the LAN cannot reach it, `tailscale serve` does. The
+      # local port must match the one in the `serve` file.
+      - "127.0.0.1:9002:9980"
+    volumes:
+      - type: volume
+        source: proof-key
+        target: /etc/coolwsd/proof_key
+        read_only: true
+        volume:
+          subpath: proof_key
+    healthcheck:
+      test: ["CMD", "/usr/bin/coolwsd", "--probe", "--use-env-vars"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Collabora signs every request it sends to OpenCloud, which checks the
+  # signature. This creates the signing key once and keeps it in a volume;
+  # with a new key at every start, OpenCloud would turn Collabora away until
+  # it looked the key up again, hours later. It runs for a moment as root,
+  # because the key has to belong to Collabora's account, and holds only the
+  # one capability that takes.
+  # To replace the key: remove the volume homelab-office_proof-key, deploy
+  # again, then restart the opencloud container.
+  proof-key:
+    image: alpine/openssl:latest
+    restart: "no"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        [ -s /proof/proof_key ] && exit 0
+        rm -f /proof/proof_key.tmp
+        openssl genrsa -traditional -out /proof/proof_key.tmp 4096
+        chmod 400 /proof/proof_key.tmp
+        chown 1001:1001 /proof/proof_key.tmp
+        mv /proof/proof_key.tmp /proof/proof_key
+    volumes:
+      - proof-key:/proof
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  proof-key:
+
+networks:
+  default:
+    name: homelab-files
+    external: true

@@ -1,0 +1,51 @@
+# What the OpenCloud web page is allowed to load, sent to the browser as its
+# Content-Security-Policy. It is OpenCloud's own default plus one thing: the
+# Collabora editor, which the page shows in a frame. ${COLLABORA_DOMAIN} is
+# filled in by OpenCloud from the variable of that name in compose.yaml; the
+# text after the | is what it uses when the variable is not set.
+directives:
+  child-src:
+    - '''self'''
+  connect-src:
+    - '''self'''
+    - 'blob:'
+    - 'https://raw.githubusercontent.com/opencloud-eu/awesome-apps/'
+    - 'https://update.opencloud.eu/'
+    - 'https://tile.openstreetmap.org/'
+  default-src:
+    - '''none'''
+  font-src:
+    - '''self'''
+  frame-ancestors:
+    - '''self'''
+  frame-src:
+    - '''self'''
+    - 'blob:'
+    - 'https://embed.diagrams.net/'
+    - 'https://docs.opencloud.eu'
+    - 'https://${COLLABORA_DOMAIN|office.invalid}/'
+  img-src:
+    - '''self'''
+    - 'data:'
+    - 'blob:'
+    - 'https://raw.githubusercontent.com/opencloud-eu/awesome-apps/'
+    - 'https://tile.openstreetmap.org/'
+    - 'https://${COLLABORA_DOMAIN|office.invalid}/'
+  manifest-src:
+    - '''self'''
+  media-src:
+    - '''self'''
+    - 'blob:'
+  object-src:
+    - '''self'''
+    - 'blob:'
+  script-src:
+    - '''self'''
+    - '''unsafe-inline'''
+  style-src:
+    - '''self'''
+    - '''unsafe-inline'''
+    - 'blob:'
+  worker-src:
+    - '''self'''
+    - 'blob:'
