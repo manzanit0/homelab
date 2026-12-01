@@ -4,3 +4,6 @@
 .terraform/
 *.tfstate
 *.tfstate.*
+
+# Python bytecode
+__pycache__/

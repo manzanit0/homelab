@@ -159,6 +159,7 @@ services/<name>/serve         how to publish it on the tailnet (optional)
 services/<name>/.env.example  template for its secrets (optional)
 services/<name>/.env          its secrets, on the machine only, git-ignored
 tailscale/main.tf             the tailnet's settings, applied by GitHub Actions
+tools/retag/retag.sh          fixes the tags of the music collection
 ```
 
 Each service is its own compose project (`homelab-<name>`), so one failing or
@@ -225,6 +226,33 @@ Navidrome starts. Booted without the disk, Navidrome stays down and
 everything else runs. Unplugged while running, Navidrome stays up but
 cannot play anything. Either way, after plugging it back in:
 `sudo mount -a && sudo docker restart navidrome`.
+
+Navidrome builds its library from the tags inside the files, and
+`tools/retag/retag.sh` fixes those. It is not part of `setup.sh`: run it by
+hand, as any user, without sudo.
+
+```sh
+tools/retag/retag.sh scan            # ask MusicBrainz about every album folder
+tools/retag/retag.sh report          # what each album would become
+tools/retag/retag.sh write --dry-run # count the changes
+tools/retag/retag.sh write           # write the tags
+tools/retag/retag.sh undo FILE       # put back what a write replaced
+```
+
+Each takes a folder to limit itself to, such as `Soul` or `Soul/Sade`.
+An album that MusicBrainz recognises closely enough gets its names, track
+numbers and year from there. Any other album gets them from its folders:
+genre, artist, album, with titles and track numbers from the tags when they
+have them and from the file names when they do not. Names get one capital
+at the start of each word, and the genre is the name of the top folder. The
+rules are in `retag.py`.
+
+`scan` takes hours, only reads the music and can be stopped and run again:
+it carries on where it left off. Its answers, the report and the undo files
+are in `~/music-retag`. `write` needs the disk mounted read-write and
+writable by the user running it, which the `fstab` line above does not
+allow. It saves the tags it replaces in an undo file first, then Navidrome
+picks the changes up on its next scan.
 
 ## Adding a service
 
