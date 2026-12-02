@@ -11,7 +11,8 @@ For each album folder:
    numbers and year are then used.
 3. Otherwise the folder names are the truth: genre/artist/album, with the
    title and track number taken from the tags when they have them and from
-   the file name when they do not.
+   the file name when they do not. An album whose discs are folders of
+   their own (`CD1`, `Album CD2`) gets its disc numbers from them.
 4. Either way the names are normalised: one capital at the start of each
    word, plain quotes and hyphens, single spaces. The genre is the name of
    the top folder.
@@ -34,6 +35,7 @@ import datetime
 import json
 import os
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -149,6 +151,8 @@ def plurality(values):
 DISC_DIR = re.compile(r"^(?:cd|dis[ck]o?|record)\s*[-_.#]?\s*(\d{1,2})(?!\d)", re.I)
 DISC_END = re.compile(
     r"[\s(\[-]+(?:cd|dis[ck]o?)\s*[-_.#]?\s*(\d{1,2})[)\]]?$", re.I)
+DISC_ANY = re.compile(
+    r"(?<![a-z])(?:cd|dis[ck]o?|record)\s*[-_.#]?\s*(\d{1,2})(?!\d)", re.I)
 VA_PREFIX = re.compile(
     r"^(?:v\.?\s?a\.?|various(?: artists)?|varios(?: artistas)?)\s*-\s*(.+)$",
     re.I)
@@ -156,6 +160,7 @@ VA_NAMES = {"va", "various", "variousartists", "varios", "variosartistas"}
 QUALITY = re.compile(
     r"(?:\s+[@\[(]?|\s*[@\[(])(?:(?:128|160|192|224|256|320)\s*(?:kbps|k)?|"
     r"flac|mp3|vbr|v0)[\])]?$", re.I)
+VOLUME = re.compile(r"^vol(?:ume)?\.?\s*\d+(?:\s*[(\[][^)\]]*[)\]])?$", re.I)
 YEAR_END = re.compile(r"\s*[(\[]((?:19|20)\d\d)[)\]]$")
 YEAR_START = re.compile(
     r"^[(\[]?((?:19|20)\d\d)[)\]]?(?:\s*[-.]\s+|\s+[-.]?\s*)(?=\S)")
@@ -209,8 +214,13 @@ def folders(rel_dir, tag_artist="", tag_album=""):
         return out
 
     if len(rest) >= 2 and (m := DISC_DIR.match(rest[-1])):
-        out["disc"] = int(m.group(1))
-        rest.pop()
+        title = rest[-1][m.end():].strip(" -_.:")
+        if len(title) > 2 and starts_with_name(rest[-2], tag_artist):
+            # `Anonymous 4/CD2 - Wolcum Yule`: an artist's albums, numbered.
+            rest[-1] = title
+        else:
+            out["disc"] = int(m.group(1))
+            rest.pop()
     name, above = rest[-1], rest[:-1]
 
     # The folder above that is named like the artist in the tags or, failing
@@ -246,6 +256,10 @@ def folders(rel_dir, tag_artist="", tag_album=""):
             name = m.group(2)
 
     album, year = album_name(name, artist or tag_artist)
+    if above and VOLUME.match(album):
+        # `Born to Swing/Vol. 2`: the folder above is the rest of the name.
+        series, series_year = album_name(above[-1], artist or tag_artist)
+        album, year = f"{series} {album}", year or series_year
     out.update(artist=artist, album=album, year=year)
     return out
 
@@ -306,13 +320,39 @@ def fallback(album):
         elif len(tagged) >= len(files) / 2:
             artist = VARIOUS
 
-    names = {key(n) for n in (artist, info["artist"], info["album"], tag_artist) if n}
+    def folder(d):
+        """What the folder a file is in says: the discs of an album are
+        often folders of their own, inside the album's or beside it."""
+        o = folders(d, tag_artist, tag_album)
+        if Path(album["dir"]) not in Path(d).parents:
+            return o
+        # Inside the album's folder, so one of its discs.
+        m = DISC_ANY.search(Path(d).name)
+        o["disc"] = o["disc"] or (int(m.group(1)) if m else None)
+        if info["album"] and key(info["album"]) != key(artist or ""):
+            return {**o, "album": info["album"], "year": info["year"]}
+        # The folder above is the artist's: `Neil Diamond/Greatest Hits CD1`.
+        if o["album"] and key(o["album"]) == key(artist or tag_artist or ""):
+            o["album"] = None
+        return o
+
+    own = {}
+    for f in files:
+        d = str(Path(f["path"]).parent)
+        if d not in own:
+            own[d] = folder(d)
+
+    names = {
+        key(n) for n in (
+            artist, info["artist"], tag_artist, *(o["album"] for o in own.values()))
+        if n}
     stems = [Path(f["path"]).stem for f in files]
     numbered = sum(s[:1].isdigit() for s in stems) >= 0.8 * len(stems)
 
     out = {}
     for f, stem, track_artist in zip(files, stems, track_artists):
         cur, t = f["cur"], {}
+        here = own[str(Path(f["path"]).parent)]
         if info["genre"] and info["genre"] not in NOT_GENRES:
             t["genre"] = info["genre"]
         if artist:
@@ -326,10 +366,10 @@ def fallback(album):
                 t["artist"] = track_artist if key(track_artist) != key(artist) else artist
             else:
                 t["artist"] = artist
-        if info["album"]:
-            t["album"] = info["album"]
-        if info["year"]:
-            t["year"] = info["year"]
+        if here["album"]:
+            t["album"] = here["album"]
+        if here["year"]:
+            t["year"] = here["year"]
 
         disc, number, title = from_filename(stem, names, numbered)
         track = cur.get("track") or number
@@ -341,8 +381,8 @@ def fallback(album):
             t["title"] = m.group(2) if m and int(m.group(1)) == track else cur["title"]
         if number and not cur.get("track"):
             t["track"] = number
-        if info["disc"] or (disc and not cur.get("disc")):
-            t["disc"] = info["disc"] or disc
+        if here["disc"] or (disc and not cur.get("disc")):
+            t["disc"] = here["disc"] or disc
         out[f["path"]] = t
     return out
 
@@ -538,7 +578,7 @@ def report(args):
         albums_ = {t.get("album") or "?" for t in tags.values()}
         what = " | ".join([
             first.get("albumartist") or (artists.pop() if len(artists) == 1 else "?"),
-            albums_.pop() if len(albums_) == 1 else "(album tags kept)",
+            albums_.pop() if len(albums_) == 1 else f"({len(albums_)} albums)",
             str(first.get("year") or "-"), f"{len(tags)} tracks"])
         best = album.get("best")
         if album.get("match"):
@@ -609,7 +649,17 @@ def write(args):
                         dict(path=path, old={k: old[k] for k in new}),
                         ensure_ascii=False) + "\n")
                     log.flush()
-                    put(mf, new)
+                    # A file marked read-only, an attribute on exFAT, is
+                    # opened up for the save and marked again after it.
+                    mode = (ROOT / path).stat().st_mode
+                    locked = not mode & stat.S_IWUSR
+                    if locked:
+                        (ROOT / path).chmod(mode | stat.S_IWUSR)
+                    try:
+                        put(mf, new)
+                    finally:
+                        if locked:
+                            (ROOT / path).chmod(mode)
                 changed += 1
                 fields.update(new.keys())
             except Exception as e:
