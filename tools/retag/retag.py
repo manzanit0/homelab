@@ -8,11 +8,17 @@ For each album folder:
    with the artist and album taken from the folder names.
 2. A candidate is good enough when its distance is at most THRESHOLD and it
    has at least four in five of the files in the folder. Its names, track
-   numbers and year are then used.
+   numbers and year are then used, the names in Latin script where
+   MusicBrainz has them so and from $RETAG_STATE/spellings.tsv where it
+   does not. A folder that $RETAG_STATE/pins.tsv
+   gives a release for is that release, however far it is: that is for the
+   albums a person has looked at and recognised.
 3. Otherwise the folder names are the truth: genre/artist/album, with the
    title and track number taken from the tags when they have them and from
    the file name when they do not. An album whose discs are folders of
-   their own (`CD1`, `Album CD2`) gets its disc numbers from them.
+   their own (`CD1`, `Album CD2`) gets its disc numbers from them. Where
+   the folder names mislead, pins.tsv can give the artist, album, year and
+   disc instead.
 4. Either way the names are normalised: one capital at the start of each
    word, plain quotes and hyphens, single spaces. The genre is the name of
    the top folder.
@@ -32,6 +38,7 @@ MusicBrainz, and the rules below can be changed and tried again in seconds.
 import argparse
 import collections
 import datetime
+import functools
 import json
 import os
 import re
@@ -44,6 +51,14 @@ from pathlib import Path
 ROOT = Path(os.environ.get("MUSIC_FOLDER", "/mnt/Heritage/Musica"))
 STATE = Path(os.environ.get("RETAG_STATE", Path.home() / "music-retag"))
 CACHE = STATE / "scan.jsonl"
+# What someone has said of an album folder, one folder to a line, with tabs
+# between the parts. Either the ID of its MusicBrainz release:
+#     Jazz/Gene Ammons/Red Top<TAB>f07bd48b-...
+# and `scan` looks again at a folder whose release is new or has changed. Or
+# the names to use in place of what its folders say, any of artist, album,
+# year and disc:
+#     Rock/Lynyrd Skynyrd/Legend<TAB>artist=Lynyrd Skynyrd<TAB>album=Legend
+PINS = STATE / "pins.tsv"
 
 # How far a MusicBrainz candidate may be from the files and still be used:
 # 0 is identical. On a trial every candidate up to 0.13 was the right album
@@ -276,11 +291,12 @@ def from_filename(stem, names, numbered):
         return " - ".join(segs)
 
     s, disc, track = drop(spaced(clean(stem))), None, None
-    m = re.match(r"^(?:(\d)[-.])?(\d{1,3})(?!\d)\s*[-._)]*\s*(?=\S)(.*)$", s)
+    m = re.match(r"^(?:(\d)[-.])?(\d{1,3})(?!\d)\s*[-._)]*\s*(.*)$", s)
     if m and numbered:
         disc = int(m.group(1)) if m.group(1) else None
-        track, s = int(m.group(2)), drop(m.group(3))
-        s = re.sub(rf"^0*{track}\s+(?=\S)", "", s)   # `11 11 Brain Worker`
+        track, rest = int(m.group(2)), drop(m.group(3))
+        if rest:                       # a file named just `07` keeps that name
+            s = re.sub(rf"^0*{track}\s+(?=\S)", "", rest)   # `11 11 Brain Worker`
         if track >= 100 and disc is None:
             disc, track = divmod(track, 100)
     return disc, track, s
@@ -319,6 +335,9 @@ def fallback(album):
             artist = top_artist
         elif len(tagged) >= len(files) / 2:
             artist = VARIOUS
+    # What someone has said of this folder comes before what it is named.
+    given = read_pins().get(album["dir"], {})
+    artist = given.get("artist", artist)
 
     def folder(d):
         """What the folder a file is in says: the discs of an album are
@@ -340,7 +359,9 @@ def fallback(album):
     for f in files:
         d = str(Path(f["path"]).parent)
         if d not in own:
-            own[d] = folder(d)
+            own[d] = {
+                **folder(d),
+                **{k: given[k] for k in ("album", "year", "disc") if k in given}}
 
     names = {
         key(n) for n in (
@@ -361,6 +382,8 @@ def fallback(album):
             if artist == VARIOUS:
                 if track_artist:
                     t["artist"] = track_artist
+            elif "artist" in given:
+                t["artist"] = artist
             elif track_artist and key(artist) in key(track_artist):
                 # `Tony Bennett & Lady Gaga` in a Tony Bennett folder.
                 t["artist"] = track_artist if key(track_artist) != key(artist) else artist
@@ -409,6 +432,10 @@ def plan(album):
     else:
         out = fallback(album)
     for t in out.values():
+        for k in ("artist", "albumartist"):
+            for name, latin in read_spellings().items():
+                if t.get(k) and name in t[k]:
+                    t[k] = t[k].replace(name, latin)
         for k in NAMES:
             if t.get(k):
                 t[k] = titlecase(t[k])
@@ -444,14 +471,58 @@ def beets():
                                         # the year of this reissue
     config["per_disc_numbering"] = True  # disc 2 starts again at track 1
     config["raise_on_error"] = True     # a network error is not "no match"
+    # Names in Latin script: `Pyotr Ilyich Tchaikovsky`, where MusicBrainz
+    # has that spelling beside `Пётр Ильич Чайковский`.
+    config["import"]["languages"] = ["en"]
     plugins.load_plugins()
 
 
-def candidates(items, artist=None, album=None):
+# The few artist names that MusicBrainz has in no Latin spelling, or that
+# the tags have garbled, and the one to use, with a tab between them:
+#     Виктор Попов<TAB>Viktor Popov
+SPELLINGS = STATE / "spellings.tsv"
+
+
+@functools.lru_cache(maxsize=None)
+def read_spellings():
+    """{a name as MusicBrainz has it: its Latin spelling}."""
+    out = {}
+    if SPELLINGS.exists():
+        for line in SPELLINGS.read_text(encoding="utf-8").splitlines():
+            name, _, latin = line.partition("\t")
+            if name.strip() and latin.strip():
+                out[name.strip()] = latin.strip()
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def read_pins():
+    """{folder: what pins.tsv says of it}: {"release": ID}, or the names
+    given for it under artist, album, year and disc."""
+    pins = {}
+    if PINS.exists():
+        for line in PINS.read_text(encoding="utf-8").splitlines():
+            folder, *given = (part.strip() for part in line.split("\t"))
+            given = [g for g in given if g]
+            if not folder or not given:
+                continue
+            if "=" not in given[0]:
+                pin = {"release": given[0]}
+            else:
+                pin = dict(g.split("=", 1) for g in given if "=" in g)
+                for k in ("year", "disc"):
+                    if k in pin:
+                        pin[k] = int(pin[k])
+            pins[folder.strip("/") or "."] = pin
+    return pins
+
+
+def candidates(items, artist=None, album=None, ids=()):
     from beets.autotag import Source, tag_album
     for attempt in range(4):
         try:
-            return tag_album(Source.from_items(items), artist, album).candidates
+            return tag_album(
+                Source.from_items(items), artist, album, list(ids)).candidates
         except Exception as e:  # MusicBrainz is down, or the network is
             if attempt == 3:
                 raise
@@ -508,7 +579,17 @@ def scan(args):
     def rel(path):
         return os.path.relpath(os.fsdecode(path), ROOT)
 
-    done = {a["dir"] for a in read_cache()}
+    pins = {
+        d: pin["release"] for d, pin in read_pins().items() if "release" in pin}
+
+    def settled(album):
+        """False for a folder whose pin is not what it was scanned with."""
+        match = album.get("match") or {}
+        if album["dir"] in pins or match.get("pinned"):
+            return pins.get(album["dir"]) == match.get("id")
+        return True
+
+    done = {a["dir"] for a in read_cache() if settled(a)}
     top = ROOT / args.folder
     if not top.is_dir():
         sys.exit(f"{top} is not a folder")
@@ -538,17 +619,32 @@ def scan(args):
                 [a for i in items
                  if not junk(a := i.albumartist or i.artist, "artist")])[0]
             info = folders(where, tag_artist, plurality([i.album for i in items])[0])
-            # A file without a title is matched on the one in its name.
+            # A file without a title or a track number is matched on the
+            # ones in its name.
             names = {key(x) for x in (info["artist"], info["album"], tag_artist) if x}
-            for i in items:
+            stems = [Path(os.fsdecode(i.path)).stem for i in items]
+            numbered = sum(s[:1].isdigit() for s in stems) >= 0.8 * len(stems)
+            for i, stem in zip(items, stems):
                 if junk(i.title, "title", i.track):
-                    i.title = from_filename(
-                        Path(os.fsdecode(i.path)).stem, names, True)[2]
+                    i.title = from_filename(stem, names, True)[2]
+                if not i.track:
+                    i.track = from_filename(stem, names, numbered)[1] or 0
 
-            match, album["best"] = lookup(items, info)
+            if where in pins:
+                found = candidates(items, ids=[pins[where]])
+                if not found:
+                    sys.exit(f"{where}: MusicBrainz has no release {pins[where]}")
+                match = found[0]
+                album["best"] = dict(
+                    distance=round(float(match.distance), 3),
+                    artist=match.info.artist, album=match.info.album,
+                    id=match.info.album_id, by="pin")
+            else:
+                match, album["best"] = lookup(items, info)
             if match:
                 album["match"] = dict(
                     distance=round(float(match.distance), 3),
+                    id=match.info.album_id, pinned=where in pins,
                     tags={
                         rel(item.path): {
                             k: data[k] for k in MB_FIELDS if data.get(k) is not None}
@@ -585,6 +681,8 @@ def report(args):
             matched += 1
             matched_tracks += len(tags)
             source = f"MusicBrainz {album['match']['distance']:.2f}"
+            if album["match"].get("pinned"):
+                source += ", chosen in pins.tsv"
             if (extra := len(tags) - len(album["match"]["tags"])):
                 source += f", {extra} of the files not on that release"
         else:

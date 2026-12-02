@@ -247,6 +247,13 @@ have them and from the file names when they do not. Names get one capital
 at the start of each word, and the genre is the name of the top folder. The
 rules are in `retag.py`.
 
+Where the rules get an album wrong, two files beside the scan results
+(`~/music-retag`) say what it is, with tabs between the parts. `pins.tsv`
+names a folder and either its MusicBrainz release ID or the artist, album,
+year and disc to use; the next `scan` looks at that folder again.
+`spellings.tsv` gives the Latin spelling of an artist name that MusicBrainz
+only has in another script.
+
 `scan` takes hours, only reads the music and can be stopped and run again:
 it carries on where it left off. Its answers, the report and the undo files
 are in `~/music-retag`. `write` needs the disk mounted read-write and
