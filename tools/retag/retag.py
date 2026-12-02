@@ -431,11 +431,14 @@ def plan(album):
                 out.setdefault(path, {**t, **shared})
     else:
         out = fallback(album)
-    for t in out.values():
+    cur = {f["path"]: f["cur"] for f in album["files"]}
+    for path, t in out.items():
         for k in ("artist", "albumartist"):
+            # Also a name the file keeps because the folders say nothing.
+            name_now = t.get(k) or cur[path].get(k)
             for name, latin in read_spellings().items():
-                if t.get(k) and name in t[k]:
-                    t[k] = t[k].replace(name, latin)
+                if name_now and name in name_now:
+                    name_now = t[k] = name_now.replace(name, latin)
         for k in NAMES:
             if t.get(k):
                 t[k] = titlecase(t[k])
