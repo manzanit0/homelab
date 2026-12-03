@@ -48,7 +48,38 @@ variable "machine" {
   default     = "homelab"
 }
 
+variable "group_members" {
+  description = "Who is in each access group, as JSON keyed by the group names in local.access, each person by the email address they log in to Tailscale with: {\"files\": [\"someone@example.com\"], \"books\": []}. Set it as TF_VAR_group_members. Unset or empty puts nobody in any group."
+  type        = string
+  default     = "{}"
+  # The addresses stay out of the plan, which the workflow prints in public.
+  sensitive = true
+}
+
 locals {
+  # The services, by folder name, that everybody who joins the tailnet
+  # reaches, with nothing more to do.
+  everyone = ["music"]
+
+  # What each group opens on top of that: the services its people reach. A
+  # person gets in by being listed in a group, in var.group_members.
+  access = {
+    files = ["files", "office"]
+    books = ["athenaeum"]
+  }
+
+  # Whoever runs the tailnet reaches everything.
+  admins = ["autogroup:owner", "autogroup:admin"]
+
+  group_members = jsondecode(trimspace(var.group_members) == "" ? "{}" : var.group_members)
+
+  # Only the groups that have somebody in them reach the policy file.
+  groups = {
+    for group, services in local.access :
+    "group:${group}" => local.group_members[group]
+    if length(lookup(local.group_members, group, [])) > 0
+  }
+
   # The tag the machine is on the tailnet under. Only a tagged machine may
   # host a Tailscale Service. setup.sh logs in with the same tag (TS_TAGS).
   tag = "tag:homelab"
@@ -107,23 +138,47 @@ resource "tailscale_acl" "policy" {
       }
     }
 
-    grants = concat(
-      # Every device reaches everything: the policy a new tailnet starts with.
-      [{ src = ["*"], dst = ["*"], ip = ["*"] }],
+    groups = local.groups
 
-      # Every person's devices reach every service. Named one by one, so the
-      # rule above can be narrowed later without cutting the services off.
+    # Nothing is reachable unless a rule here says so.
+    grants = concat(
+      # The admins' devices reach every device...
+      [{ src = local.admins, dst = ["*"], ip = ["*"] }],
+
+      # ...and every service.
       [
         for name, ports in local.services : {
-          src = ["autogroup:member"]
+          src = local.admins
           dst = ["svc:${name}"]
           ip  = [for port in ports : trimprefix(port, "tcp:")]
         }
       ],
+
+      # Everybody on the tailnet reaches the services open to all.
+      [
+        for name in local.everyone : {
+          src = ["autogroup:member"]
+          dst = ["svc:${name}"]
+          ip  = [for port in local.services[name] : trimprefix(port, "tcp:")]
+        }
+      ],
+
+      # A group's people reach the services of that group as well, and
+      # nothing else: not the machine, not each other's devices.
+      flatten([
+        for group, names in local.access : [
+          for name in names : {
+            src = ["group:${group}"]
+            dst = ["svc:${name}"]
+            ip  = [for port in local.services[name] : trimprefix(port, "tcp:")]
+          }
+        ]
+        if contains(keys(local.groups), "group:${group}")
+      ]),
     )
 
-    # Tailscale SSH from a person's devices to their own: also what a new
-    # tailnet starts with. The homelab machine does not use it.
+    # Tailscale SSH from a person's devices to their own, and to nobody
+    # else's. The homelab machine does not use it.
     ssh = [{
       action = "check"
       src    = ["autogroup:member"]
@@ -134,6 +189,14 @@ resource "tailscale_acl" "policy" {
 
   # A Service has to exist before the policy can name it.
   depends_on = [tailscale_service.this]
+
+  lifecycle {
+    # A misspelt group would otherwise quietly give nobody anything.
+    precondition {
+      condition     = length(setsubtract(keys(local.group_members), keys(local.access))) == 0
+      error_message = "group_members names a group that local.access does not define."
+    }
+  }
 }
 
 # -- the machine --------------------------------------------------------------

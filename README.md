@@ -94,8 +94,8 @@ The tailnet has to be set up for that, and the Terraform configuration in
 - defines a Tailscale Service for every folder under `services/` that has a
   `serve` file, with the tailnet ports that file lists;
 - writes the tailnet policy file: it defines `tag:homelab`, lets a machine
-  with that tag host those Services without an approval click, and lets
-  everybody's devices reach them;
+  with that tag host those Services without an approval click, and says who
+  reaches what (see [Who reaches what](#who-reaches-what));
 - puts `tag:homelab` on the machine and turns off its key expiry. Only a
   tagged machine can host a Service.
 
@@ -124,10 +124,47 @@ To run it by hand instead, with
 
 ```sh
 export TF_VAR_tailscale_api_key=tskey-api-...
+export TF_VAR_group_members='{"files": ["someone@example.com"]}'
 cd tailscale
 terraform init
 terraform plan
 terraform apply
+```
+
+Leave `TF_VAR_group_members` out and the run empties every group.
+
+### Who reaches what
+
+The tailnet's owner and admins reach every device and every service.
+Anybody else who joins the tailnet reaches the `music` service straight
+away, and beyond that only the services of the groups they are in:
+
+| Group | Services |
+| --- | --- |
+| everybody | `music` |
+| `files` | `files`, `office` |
+| `books` | `athenaeum` |
+
+That opens the services' addresses and nothing else: not the machine, not
+other people's devices. What is open to everybody is `local.everyone` in
+`tailscale/main.tf`, and the groups and their services are `local.access`.
+
+Who is in each group is the repository secret `TAILSCALE_GROUP_MEMBERS`, so
+that the addresses stay out of this public repository. It is JSON, each
+person by the email address they log in to Tailscale with:
+
+```json
+{"files": ["someone@example.com"], "books": []}
+```
+
+To let somebody in: invite them to the tailnet in the admin console, which
+is all it takes for the music. For more, add their address to the secret
+and press "Run workflow". GitHub does not show
+a secret back, so keep a copy of the JSON to edit:
+
+```sh
+gh secret set TAILSCALE_GROUP_MEMBERS < group-members.json
+gh workflow run tailscale.yml
 ```
 
 Good to know:
@@ -139,11 +176,12 @@ Good to know:
   that nothing is ever deleted: a Service whose folder is gone stays defined
   until it is deleted in the admin console.
 - The repository is public and so are the workflow's logs. They show the
-  policy file and the machine's node ID, nothing secret.
-- A tagged machine belongs to the tag, not to the person who logged it in.
-  The policy lets every device reach everything, as a new tailnet does, so
-  nothing else changes. To let some devices reach one service and not the
-  rest, narrow the rules in `tailscale/main.tf`.
+  machine's node ID, nothing secret. The plan hides the policy file, because
+  it holds the group members' addresses; to see a policy change before it
+  is applied, run `terraform plan` by hand, or read the policy in the admin
+  console afterwards.
+- A tagged machine belongs to the tag, not to the person who logged it in,
+  so it reaches no other device: the policy gives the tag nothing.
 - Devices need Tailscale 1.94 or later to reach a Service without extra
   settings.
 - While the tailnet is not set up, `setup.sh` still deploys a service and

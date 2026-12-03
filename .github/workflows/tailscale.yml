@@ -7,8 +7,14 @@
 # when this starts failing to authenticate, generate a new one and update the
 # secret.
 #
+# A second secret, TAILSCALE_GROUP_MEMBERS, says who is in each access group,
+# as JSON: {"files": ["someone@example.com"], "books": []}. Without it
+# everybody reaches the music service and only the tailnet's admins reach
+# the others. Changing a secret runs nothing: press "Run workflow" afterwards.
+#
 # This repository is public and so are these logs. The plan they show holds
-# the policy file and the machine's node ID, nothing secret.
+# the machine's node ID, nothing secret. It hides the policy file, because
+# that holds the group members' addresses.
 name: Tailscale
 
 on:
@@ -38,6 +44,7 @@ jobs:
         working-directory: tailscale
     env:
       TF_VAR_tailscale_api_key: ${{ secrets.TAILSCALE_API_KEY }}
+      TF_VAR_group_members: ${{ secrets.TAILSCALE_GROUP_MEMBERS }}
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
     steps:
