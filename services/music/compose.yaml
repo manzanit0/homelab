@@ -27,6 +27,11 @@ services:
       # Navidrome reports anonymous usage figures to its authors unless told
       # not to.
       ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      # Tracks that are gone from the disk, or in a folder that now holds a
+      # `.ndignore` file, stay in the library as unplayable entries unless a
+      # scan may remove them. Only a full scan does, so a disk that is briefly
+      # unreadable during a quick scan costs nothing.
+      ND_SCANNER_PURGEMISSING: "full"
     ports:
       # Loopback only: the LAN cannot reach it, `tailscale serve` does. The
       # local port must match the one in the `serve` file.
