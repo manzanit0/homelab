@@ -238,6 +238,14 @@ others from its Users page. For an admin who is locked out,
 `sudo docker exec athenaeum athenaeum -reset-password <username>` prints a
 temporary password. The accounts are in `accounts.json` in its data folder.
 
+A Kindle plugged into the machine over USB shows up on Athenaeum's Kindle
+page. `setup.sh` installs a systemd unit, `mnt-kindle.mount`, that mounts
+the disk labelled `Kindle` at `/mnt/kindle` when it appears, writable by
+the `homelab` account, and the container has that folder as its `/kindle`.
+Unplug it when Athenaeum is done copying; there is nothing to eject. If it
+is not found, `systemctl status mnt-kindle.mount` and `lsblk -o NAME,LABEL`
+say whether the machine sees it.
+
 OpenCloud is at `services/files`, for the family's files. It listens on
 `127.0.0.1:9001` and is published at `https://files.<tailnet>.ts.net/`.
 It has no database: everything it stores is plain files in

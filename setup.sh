@@ -291,6 +291,49 @@ EOF
   fi
 }
 
+# -- kindle -------------------------------------------------------------------
+
+# kindle_mount: a Kindle plugged in over USB shows up as a small disk
+# labelled Kindle, and a machine without a desktop leaves it unmounted. A
+# systemd unit mounts it at /mnt/kindle when it appears, writable by the
+# service account, and systemd unmounts it when it is unplugged. Athenaeum
+# has that folder as its /kindle, so it finds the Kindle while it is there
+# and an empty folder otherwise.
+kindle_mount() {
+  mkdir -p /mnt/kindle
+  if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+    warn "no systemd: a Kindle will not be mounted when it is plugged in"
+    return
+  fi
+  # The unit is named after the folder, as systemd requires. `flush` writes
+  # a copied book out at once, since a Kindle is pulled out without ejecting.
+  if write_file /etc/systemd/system/mnt-kindle.mount 644 <<EOF
+# Written by homelab's setup.sh.
+[Unit]
+Description=Kindle plugged in over USB
+
+[Mount]
+What=/dev/disk/by-label/Kindle
+Where=/mnt/kindle
+Type=vfat
+Options=uid=$HOMELAB_UID,gid=$HOMELAB_GID,umask=022,nosuid,nodev,noexec,flush
+
+[Install]
+WantedBy=dev-disk-by\x2dlabel-Kindle.device
+EOF
+  then
+    log "a Kindle is now mounted at /mnt/kindle when it is plugged in"
+    systemctl daemon-reload
+    # Applies new options to one that is mounted already.
+    systemctl stop mnt-kindle.mount 2>/dev/null || true
+  fi
+  systemctl enable mnt-kindle.mount >/dev/null 2>&1 || warn "could not enable mnt-kindle.mount"
+  # Enabling only covers the next time it is plugged in.
+  if [[ -e /dev/disk/by-label/Kindle ]] && ! mountpoint -q /mnt/kindle; then
+    systemctl start mnt-kindle.mount || warn "the Kindle that is plugged in could not be mounted"
+  fi
+}
+
 # -- watchdog -----------------------------------------------------------------
 
 # install_watchdog: a restart policy only reacts to a container that exits.
@@ -500,6 +543,7 @@ auto_updates
 install_watchdog
 service_account
 data_disk
+kindle_mount
 
 # The tailnet's DNS suffix, such as tail1234.ts.net, for the compose file of
 # a service that has to know its own address: <name>.$HOMELAB_TAILNET.

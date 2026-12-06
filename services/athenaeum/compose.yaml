@@ -45,6 +45,15 @@ services:
       # /mnt/Datos/athenaeum/data unless HOMELAB_DATA says otherwise. setup.sh
       # creates the folder owned by the `homelab` account.
       - ${HOMELAB_DATA:?deploy with setup.sh}/athenaeum/data:/data
+      # A Kindle plugged into the machine. setup.sh has it mounted at
+      # /mnt/kindle while it is there; the folder is empty otherwise.
+      # `rslave` lets one plugged in after the container started show up
+      # inside it, and go again when it is unplugged.
+      - type: bind
+        source: /mnt/kindle
+        target: /kindle
+        bind:
+          propagation: rslave
 
     logging:
       driver: json-file
