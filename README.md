@@ -239,12 +239,17 @@ others from its Users page. For an admin who is locked out,
 temporary password. The accounts are in `accounts.json` in its data folder.
 
 A Kindle plugged into the machine over USB shows up on Athenaeum's Kindle
-page. `setup.sh` installs a systemd unit, `mnt-kindle.mount`, that mounts
-the disk labelled `Kindle` at `/mnt/kindle` when it appears, writable by
-the `homelab` account, and the container has that folder as its `/kindle`.
+page. `setup.sh` installs a systemd unit, `mnt-kindle-disk.mount`, that
+mounts the disk labelled `Kindle` at `/mnt/kindle/disk` when it appears,
+writable by the `homelab` account. The container has the folder above it,
+`/mnt/kindle`, as its `/kindle`, and looks for the Kindle in `/kindle/disk`.
+The bind follows the host's mounts (`rslave`), so a Kindle can be plugged
+in, unplugged or ejected and plugged in again without restarting anything.
 Unplug it when Athenaeum is done copying; there is nothing to eject. If it
-is not found, `systemctl status mnt-kindle.mount` and `lsblk -o NAME,LABEL`
-say whether the machine sees it.
+is not found, `systemctl status mnt-kindle-disk.mount` and
+`lsblk -o NAME,LABEL` say whether the machine sees it. A Kindle path saved
+on Athenaeum's Settings page replaces `/kindle/disk`; clear it if the
+machine sees the Kindle and Athenaeum does not.
 
 OpenCloud is at `services/files`, for the family's files. It listens on
 `127.0.0.1:9001` and is published at `https://files.<tailnet>.ts.net/`.

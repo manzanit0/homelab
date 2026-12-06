@@ -34,6 +34,10 @@ services:
       # `sudo docker exec athenaeum athenaeum -reset-password <username>`
       # prints a temporary password for someone who is locked out.
       ATHENAEUM_USERS: "1"
+      # Where it looks for a Kindle: the `disk` folder of the /kindle mount
+      # below, not /kindle itself, which is the image's default. A path
+      # saved on its Settings page takes precedence over this.
+      ATHENAEUM_KINDLE_PATH: /kindle/disk
 
     env_file:
       # Optional ATHENAEUM_SECRET and ANTHROPIC_API_KEY; see .env.example.
@@ -46,9 +50,22 @@ services:
       # creates the folder owned by the `homelab` account.
       - ${HOMELAB_DATA:?deploy with setup.sh}/athenaeum/data:/data
       # A Kindle plugged into the machine. setup.sh has it mounted at
-      # /mnt/kindle while it is there; the folder is empty otherwise.
-      # `rslave` lets one plugged in after the container started show up
-      # inside it, and go again when it is unplugged.
+      # /mnt/kindle/disk while it is there, so it is /kindle/disk in here
+      # (ATHENAEUM_KINDLE_PATH above), and an empty folder otherwise.
+      #
+      # A bind is normally a snapshot: the container gets the mounts under
+      # the folder as they were when it started, and nothing the host mounts
+      # or unmounts there later reaches it. `rslave` makes this one follow
+      # the host instead. A Kindle plugged in after the container started
+      # shows up inside it, and goes again when it is unplugged. It is one
+      # way only ("slave"): nothing mounted in the container reaches the
+      # host. The "r" extends it to mounts below the folder, which is where
+      # the Kindle is.
+      #
+      # The source must be the folder above the Kindle, not the Kindle's own
+      # mount point: Docker would bind a Kindle that is plugged in when the
+      # container starts as the filesystem itself, which no later mount on
+      # the host can replace. See kindle_mount in setup.sh.
       - type: bind
         source: /mnt/kindle
         target: /kindle

@@ -295,26 +295,58 @@ EOF
 
 # kindle_mount: a Kindle plugged in over USB shows up as a small disk
 # labelled Kindle, and a machine without a desktop leaves it unmounted. A
-# systemd unit mounts it at /mnt/kindle when it appears, writable by the
-# service account, and systemd unmounts it when it is unplugged. Athenaeum
-# has that folder as its /kindle, so it finds the Kindle while it is there
-# and an empty folder otherwise.
+# systemd unit mounts it at /mnt/kindle/disk when it appears, writable by the
+# service account, and systemd unmounts it when it is unplugged.
+#
+# Athenaeum has the folder above, /mnt/kindle, as its /kindle, and looks for
+# the Kindle in /kindle/disk. The Kindle is mounted one level down on
+# purpose. Docker binds whatever is at the top of the path when the container
+# starts: were the Kindle mounted on /mnt/kindle itself, a container started
+# while it was plugged in would be handed the Kindle's own filesystem, not
+# the folder under it. It would then hold on to that filesystem after the
+# Kindle was unplugged, and never see the next one. /mnt/kindle is always a
+# plain folder, so the container gets the folder, and the Kindle comes and
+# goes inside it (see `rslave` in services/athenaeum/compose.yaml).
 kindle_mount() {
-  mkdir -p /mnt/kindle
+  # Earlier versions mounted the Kindle on /mnt/kindle itself.
+  if [[ -e /etc/systemd/system/mnt-kindle.mount ]]; then
+    log "removing mnt-kindle.mount: the Kindle is now mounted at /mnt/kindle/disk"
+    systemctl disable --now mnt-kindle.mount >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/mnt-kindle.mount
+    systemctl daemon-reload
+  fi
+  # Anything still mounted there has to go first: /mnt/kindle/disk would
+  # otherwise be created on the Kindle, and Docker would bind the Kindle.
+  if mountpoint -q /mnt/kindle; then
+    umount /mnt/kindle 2>/dev/null || true
+    if mountpoint -q /mnt/kindle; then
+      warn "/mnt/kindle is mounted and busy: unmount it and run setup.sh again for the Kindle to work"
+      return
+    fi
+  fi
+  mkdir -p /mnt/kindle/disk
   if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
     warn "no systemd: a Kindle will not be mounted when it is plugged in"
     return
   fi
+  # The container sees mounts made after it started only if the host mount
+  # holding /mnt/kindle passes them on, which is what `shared` means. systemd
+  # makes every mount shared at boot, so this only fails on a host set up
+  # otherwise, where Docker would refuse the `rslave` bind with a vaguer error.
+  local propagation
+  propagation="$(findmnt -no PROPAGATION -T /mnt/kindle 2>/dev/null || true)"
+  [[ "$propagation" == *shared* ]] \
+    || warn "the mount holding /mnt/kindle is '${propagation:-unknown}', not shared: Athenaeum will not see a Kindle plugged in after it started"
   # The unit is named after the folder, as systemd requires. `flush` writes
   # a copied book out at once, since a Kindle is pulled out without ejecting.
-  if write_file /etc/systemd/system/mnt-kindle.mount 644 <<EOF
+  if write_file /etc/systemd/system/mnt-kindle-disk.mount 644 <<EOF
 # Written by homelab's setup.sh.
 [Unit]
 Description=Kindle plugged in over USB
 
 [Mount]
 What=/dev/disk/by-label/Kindle
-Where=/mnt/kindle
+Where=/mnt/kindle/disk
 Type=vfat
 Options=uid=$HOMELAB_UID,gid=$HOMELAB_GID,umask=022,nosuid,nodev,noexec,flush
 
@@ -322,15 +354,15 @@ Options=uid=$HOMELAB_UID,gid=$HOMELAB_GID,umask=022,nosuid,nodev,noexec,flush
 WantedBy=dev-disk-by\x2dlabel-Kindle.device
 EOF
   then
-    log "a Kindle is now mounted at /mnt/kindle when it is plugged in"
+    log "a Kindle is now mounted at /mnt/kindle/disk when it is plugged in"
     systemctl daemon-reload
     # Applies new options to one that is mounted already.
-    systemctl stop mnt-kindle.mount 2>/dev/null || true
+    systemctl stop mnt-kindle-disk.mount 2>/dev/null || true
   fi
-  systemctl enable mnt-kindle.mount >/dev/null 2>&1 || warn "could not enable mnt-kindle.mount"
+  systemctl enable mnt-kindle-disk.mount >/dev/null 2>&1 || warn "could not enable mnt-kindle-disk.mount"
   # Enabling only covers the next time it is plugged in.
-  if [[ -e /dev/disk/by-label/Kindle ]] && ! mountpoint -q /mnt/kindle; then
-    systemctl start mnt-kindle.mount || warn "the Kindle that is plugged in could not be mounted"
+  if [[ -e /dev/disk/by-label/Kindle ]] && ! mountpoint -q /mnt/kindle/disk; then
+    systemctl start mnt-kindle-disk.mount || warn "the Kindle that is plugged in could not be mounted"
   fi
 }
 
