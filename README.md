@@ -231,6 +231,13 @@ Athenaeum is at `services/athenaeum`, running
 published at `https://athenaeum.<tailnet>.ts.net/`. Its books and database
 are in `/mnt/Datos/athenaeum/data`.
 
+It runs with accounts (`ATHENAEUM_USERS=1` in its compose file): everyone
+signs in, admins manage the books and the users, and readers browse, read
+and download. The first person to open it becomes its admin, and adds the
+others from its Users page. For an admin who is locked out,
+`sudo docker exec athenaeum athenaeum -reset-password <username>` prints a
+temporary password. The accounts are in `accounts.json` in its data folder.
+
 OpenCloud is at `services/files`, for the family's files. It listens on
 `127.0.0.1:9001` and is published at `https://files.<tailnet>.ts.net/`.
 It has no database: everything it stores is plain files in
@@ -388,5 +395,6 @@ picks the changes up on its next scan.
   it. Use `sudo docker compose -p homelab-<name> down` and
   `sudo tailscale serve clear svc:<name>`, then delete the Service in the
   Tailscale admin console.
-- Athenaeum has no sign-in. Binding to loopback and publishing through
-  Tailscale is what keeps it private; do not change the port to `0.0.0.0`.
+- Athenaeum asks everyone to sign in, but only over the tailnet: binding to
+  loopback and publishing through Tailscale is what keeps its sign-in
+  screen off the LAN and the internet; do not change the port to `0.0.0.0`.

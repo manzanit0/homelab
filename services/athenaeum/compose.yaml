@@ -22,8 +22,18 @@ services:
     ports:
       # Loopback only: the LAN cannot reach it, `tailscale serve` does (see the
       # `serve` file next to this one, whose local port must match this one).
-      # Athenaeum has no sign-in, so this is what keeps it private.
+      # Only the tailnet members let into the service get as far as its
+      # sign-in screen.
       - "127.0.0.1:9000:8080"
+
+    environment:
+      # Turns accounts on: everyone signs in, admins manage the books and
+      # the users, readers browse, read and download. The first person to
+      # open it after this is set becomes its admin, so open it right after
+      # deploying. Accounts are kept in accounts.json in the data folder;
+      # `sudo docker exec athenaeum athenaeum -reset-password <username>`
+      # prints a temporary password for someone who is locked out.
+      ATHENAEUM_USERS: "1"
 
     env_file:
       # Optional ATHENAEUM_SECRET and ANTHROPIC_API_KEY; see .env.example.
