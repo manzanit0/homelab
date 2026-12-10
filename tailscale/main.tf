@@ -66,6 +66,7 @@ locals {
   access = {
     files = ["files", "office"]
     books = ["athenaeum"]
+    code  = ["gitea"]
   }
 
   # Whoever runs the tailnet reaches everything.

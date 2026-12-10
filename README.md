@@ -144,6 +144,7 @@ away, and beyond that only the services of the groups they are in:
 | everybody | `music` |
 | `files` | `files`, `office` |
 | `books` | `athenaeum` |
+| `code` | `gitea` |
 
 That opens the services' addresses and nothing else: not the machine, not
 other people's devices. What is open to everybody is `local.everyone` in
@@ -154,7 +155,7 @@ that the addresses stay out of this public repository. It is JSON, each
 person by the email address they log in to Tailscale with:
 
 ```json
-{"files": ["someone@example.com"], "books": []}
+{"files": ["someone@example.com"], "books": [], "code": []}
 ```
 
 To let somebody in: invite them to the tailnet in the admin console, which
@@ -265,6 +266,22 @@ browser for OpenCloud and stores nothing itself. It listens on
 which only OpenCloud's page uses. The two containers talk to each other
 over a Docker network that `files` creates and `office` joins, so `files`
 is deployed first.
+
+Gitea is at `services/gitea`, a git forge running the rootless
+`gitea/gitea:1-rootless` image with SQLite. It listens on `127.0.0.1:9004` and
+is published at `https://gitea.<tailnet>.ts.net/`. Its repositories and
+database are in `/mnt/Datos/gitea/data`, its `app.ini` in
+`/mnt/Datos/gitea/config`; a copy of both made while Gitea is stopped is a
+complete backup. Nobody can register and sign-in is required to see anything.
+Create the admin right after the first deploy; it prints a random password:
+
+```sh
+sudo docker exec gitea gitea admin user create --admin --username admin --email admin@localhost --random-password
+```
+
+Everybody else is added from the admin pages. Git runs over HTTPS only, with
+an access token (Settings, Applications) as the password: SSH is off,
+because `tailscale serve` only forwards HTTP.
 
 Navidrome is at `services/music`, a music server for the browser and for
 Subsonic apps on a phone. It listens on `127.0.0.1:9003` and is published
