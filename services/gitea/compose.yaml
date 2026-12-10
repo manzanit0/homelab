@@ -34,6 +34,10 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      # Gitea refuses to start unless the account running it is the one named
+      # by RUN_USER in app.ini, `git`. The `homelab` uid has no name inside
+      # the image, so say which one it stands for.
+      USER: git
       # GITEA__<section>__<key> becomes <key> in that section of app.ini.
       GITEA__server__DOMAIN: gitea.${HOMELAB_TAILNET:?deploy with setup.sh}
       # Tailscale ends the HTTPS connection and passes plain HTTP on, so
