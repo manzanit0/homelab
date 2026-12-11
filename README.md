@@ -199,6 +199,7 @@ services/<name>/.env.example  template for its secrets (optional)
 services/<name>/.env          its secrets, on the machine only, git-ignored
 tailscale/main.tf             the tailnet's settings, applied by GitHub Actions
 tools/retag/retag.sh          fixes the tags of the music collection
+tools/gitea-import/import.sh   copies your GitHub repositories to Gitea
 ```
 
 Each service is its own compose project (`homelab-<name>`), so one failing or
@@ -282,6 +283,23 @@ sudo docker exec gitea gitea admin user create --admin --username admin --email 
 Everybody else is added from the admin pages. Git runs over HTTPS only, with
 an access token (Settings, Applications) as the password: SSH is off,
 because `tailscale serve` only forwards HTTP.
+
+`tools/gitea-import/import.sh` copies your GitHub repositories into it. Gitea
+does the cloning through its migration API, so run it from any device on the
+tailnet, not on the machine. It needs `gh` (logged in), `jq` and `curl`, and
+a Gitea access token with the scopes `write:repository` and `read:user`:
+
+```sh
+export GITEA_URL=https://gitea.<tailnet>.ts.net GITEA_TOKEN=...
+tools/gitea-import/import.sh --dry-run     # list what would be copied
+tools/gitea-import/import.sh               # copy it
+```
+
+A repository already in Gitea is skipped, so it can be run again. Private
+repositories stay private. `--mirror` keeps the copies in sync with GitHub
+(read-only in Gitea); `--skip-forks`, `--skip-archived`, `--with-metadata`
+(issues, pull requests, releases, wiki) and extra owners such as an
+organisation are the other options: see `--help`.
 
 Navidrome is at `services/music`, a music server for the browser and for
 Subsonic apps on a phone. It listens on `127.0.0.1:9003` and is published
