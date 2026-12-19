@@ -688,6 +688,27 @@ granum_sign_in() {
   token=""
 }
 
+# granum_policy: sbx refuses to create a sandbox until the account has a
+# global network policy, chosen once. deny-all: a sandbox reaches nothing but
+# what its kits allow, which for granum is the list in kit/map-tools and the
+# docker-agent kit's own. The agent acts on what web pages tell it, so where
+# it can connect is worth keeping short.
+#
+# A policy already there is left alone, whichever it is: to change it, run
+# `sbx policy reset` as the granum account and then setup.sh again.
+granum_policy() {
+  # Once initialized, the list holds the account's own ("local") policies.
+  if as_granum sbx --no-input policy ls 2>/dev/null | grep -qw local; then
+    log "granum: sbx network policy already set"
+    return 0
+  fi
+  log "granum: setting the sbx network policy to deny-all"
+  if ! as_granum sbx --no-input policy init deny-all; then
+    warn "granum: could not set the sbx network policy"
+    return 1
+  fi
+}
+
 # granum_unit: copy what the sandbox is made from into the account's home,
 # and install the systemd unit that runs the agent in it and starts it again
 # when it stops.
@@ -766,6 +787,7 @@ granum_agent() {
   granum_model || return 1
   granum_sbx || return 1
   granum_sign_in || return 1
+  granum_policy || return 1
   granum_unit || return 1
 }
 

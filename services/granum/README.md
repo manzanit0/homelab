@@ -20,7 +20,11 @@ README at the top of the repository. In short:
 The first run asks for a Docker username and access token at a prompt
 that hides the token; `sbx` needs the sign-in and keeps it.
 
-None of this has run on the machine yet. What to check on the first run:
+The sandbox's network is deny-all but for what the kits allow. When the
+agent needs a new host, add it to `kit/map-tools/map-tools.yaml`. What was
+blocked shows with `cd / && sudo -H -u granum sbx policy log`.
+
+What to check after a deploy:
 
 - `systemctl status homelab-granum` shows the agent running, and
   `journalctl -u homelab-granum` shows why if it is not;

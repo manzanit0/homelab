@@ -1,10 +1,12 @@
 # syntax=docker/sandbox-kit:3
 # Mixin layered onto the docker-agent sandbox kit: the egress the agent in
-# ../../agent.yaml needs, and nothing else.
+# ../../agent.yaml needs, and nothing else. setup.sh sets the global policy
+# to deny-all, so this list and the docker-agent kit's own are all the
+# sandbox reaches.
 schemaVersion: "3"
 kind: mixin
 displayName: Map tools
-description: Egress for the OpenStreetMap tools and the local model runner.
+description: Egress for the OpenStreetMap tools, the model runner and the search backend.
 version: "0.1.0"
 
 capabilities:
@@ -18,3 +20,9 @@ capabilities:
           - overpass-api.de
           # docker-agent model metadata catalog
           - models.dev
+          # On the host, reached through the sandbox's name for it. Under a
+          # deny-all global policy these need a rule like any other host.
+          # Docker Model Runner, which serves the model:
+          - host.docker.internal:12434
+          # SearXNG, the web_search backend:
+          - host.docker.internal:8888

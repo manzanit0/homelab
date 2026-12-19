@@ -374,6 +374,10 @@ steps of its own for it, after the services are deployed:
   show it and is stored by `sbx` alone. Create one on Docker Hub, under
   Account settings, Personal access tokens. With no terminal to ask at, the
   step is skipped with a warning: run the command with `ssh -t`;
+- sets `sbx`'s global network policy to deny-all, once, so the sandbox
+  reaches only what its kits allow: the list in
+  `services/granum/kit/map-tools` and the docker-agent kit's own. A policy
+  already there is left as it is;
 - installs the systemd unit `homelab-granum`, which runs the agent in a
   sandbox and starts it again when it stops.
 
