@@ -1,0 +1,140 @@
+# Beszel, a small monitoring dashboard: CPU, memory, disks, network and
+# temperatures of the machine, CPU and memory of every container, with
+# history and alerts. https://beszel.dev
+#
+# Published at https://monitor.<tailnet>.ts.net/ (see the `serve` file). No
+# group in tailscale/main.tf opens it, so only the tailnet's admins reach it.
+# Sign in with the account in .env:
+#   sudo cat /opt/homelab/services/monitor/.env
+#
+# It is two programs. The hub is the web page and the database, in
+# $HOMELAB_DATA/monitor/data. The agent reads the machine and reports to the
+# hub. Between them, `register` runs once so that nothing has to be clicked
+# to introduce the one to the other.
+
+services:
+  hub:
+    image: henrygd/beszel:latest
+    container_name: monitor
+    restart: unless-stopped
+    # The unprivileged `homelab` account that setup.sh creates, not root, with
+    # no Linux capabilities, no way to gain any and no writable filesystem
+    # but its data folder.
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # For the links in its notifications.
+      APP_URL: https://monitor.${HOMELAB_TAILNET:?deploy with setup.sh}
+      # Creates this account, an admin, on the first start only. Without it
+      # whoever opened the page first would create the admin.
+      USER_EMAIL: ${BESZEL_EMAIL:?missing from .env}
+      USER_PASSWORD: ${BESZEL_PASSWORD:?missing from .env}
+    ports:
+      # Loopback only: the LAN cannot reach it, `tailscale serve` does. The
+      # local port must match the one in the `serve` file, and the agent's
+      # HUB_URL below.
+      - "127.0.0.1:9005:8090"
+    volumes:
+      - ${HOMELAB_DATA:?deploy with setup.sh}/monitor/data:/beszel_data
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Runs once and exits: asks the hub for the two things an agent needs to
+  # be let in, its public key and a registration token, and leaves them in
+  # $HOMELAB_DATA/monitor/keys for the agent to read. See register.py.
+  register:
+    image: python:3.13-alpine
+    container_name: monitor-register
+    restart: "no"
+    depends_on:
+      hub:
+        condition: service_healthy
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HUB_URL: http://hub:8090
+      USER_EMAIL: ${BESZEL_EMAIL:?missing from .env}
+      USER_PASSWORD: ${BESZEL_PASSWORD:?missing from .env}
+    volumes:
+      - ./register.py:/register.py:ro
+      - ${HOMELAB_DATA:?deploy with setup.sh}/monitor/keys:/keys
+    command: [python, /register.py]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  agent:
+    image: henrygd/beszel-agent:latest
+    container_name: monitor-agent
+    restart: unless-stopped
+    depends_on:
+      register:
+        condition: service_completed_successfully
+    # On the host's network: that is what it measures the traffic of, and
+    # how it reaches the hub's port on loopback.
+    network_mode: host
+    # The `homelab` account, with the `docker` group added for the socket
+    # below. Mind what that is worth: whoever can talk to that socket can
+    # run any container, which is root on the machine. Mounting it read-only
+    # does not change that. It is the price of per-container figures.
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    group_add:
+      - "${HOMELAB_DOCKER_GID:?deploy with setup.sh}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # It connects out to the hub and registers itself under this name.
+      HUB_URL: http://127.0.0.1:9005
+      SYSTEM_NAME: homelab
+      KEY_FILE: /keys/key
+      TOKEN_FILE: /keys/token
+      # Otherwise it would also listen for the hub on port 45876, and on the
+      # host's network that is every interface, the LAN included.
+      DISABLE_SSH: "true"
+      DATA_DIR: /var/lib/beszel-agent
+      # The systemd units to show beside the containers: granum's agent is
+      # one, not a container.
+      SERVICE_PATTERNS: "homelab-*,docker*,containerd*,tailscaled*"
+    volumes:
+      - ${HOMELAB_DATA:?deploy with setup.sh}/monitor/keys:/keys:ro
+      - ${HOMELAB_DATA:?deploy with setup.sh}/monitor/agent:/var/lib/beszel-agent
+      # Per-container figures.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The state of systemd units.
+      - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
+      # Any folder of the data disk, so that the disk is charted too: the
+      # agent only sees the system disk otherwise.
+      - ${HOMELAB_DATA:?deploy with setup.sh}/monitor/keys:/extra-filesystems/datos:ro
+    healthcheck:
+      test: ["CMD", "/agent", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

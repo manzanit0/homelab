@@ -216,6 +216,7 @@ under [Privileges](#privileges).
 | --- | --- |
 | `HOMELAB_DATA` | The data disk, `/mnt/Datos`. |
 | `HOMELAB_UID`, `HOMELAB_GID` | The `homelab` account, for `user:`. |
+| `HOMELAB_DOCKER_GID` | The `docker` group, for the `group_add:` of a service that has to talk to Docker. Only `monitor` does. |
 | `HOMELAB_TAILNET` | The tailnet's DNS suffix, so a service that has to know its own address can write `<name>.${HOMELAB_TAILNET}`. |
 
 A service with passwords keeps them in `services/<name>/.env`, which
@@ -355,6 +356,26 @@ are in `~/music-retag`. `write` needs the disk mounted read-write and
 writable by the user running it, which the `fstab` line above does not
 allow. It saves the tags it replaces in an undo file first, then Navidrome
 picks the changes up on its next scan.
+
+Beszel is at `services/monitor`, a dashboard of how the machine and every
+container are doing: CPU, memory, disks, network and temperatures, with
+history and alerts. It listens on `127.0.0.1:9005` and is published at
+`https://monitor.<tailnet>.ts.net/`. No group opens it, so only the
+tailnet's admins reach it. Sign in with the account in its `.env`:
+`sudo cat /opt/homelab/services/monitor/.env`. Its database is in
+`/mnt/Datos/monitor/data`.
+
+It is a hub, the page, and an agent, which reads the machine. A third
+container runs once on each deploy to hand the agent the hub's key and a
+registration token, in `/mnt/Datos/monitor/keys`, so the machine shows up
+on the page by itself, as `homelab`. If the admin's password was changed
+on the page and those two files are lost, add the system by hand there.
+
+The agent reads Docker's socket for the per-container figures, as the
+`homelab` account with the `docker` group added. That access is worth root
+on the machine, which is why nothing else here has it. It also lists the
+systemd units named `homelab-*`, so granum's agent, which is not a
+container, shows beside them.
 
 Granum is at `services/granum`, an AI assistant that runs on the machine:
 qwen3 8B on Docker Model Runner, driven by Docker Agent, with a web search

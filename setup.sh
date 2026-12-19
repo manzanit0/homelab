@@ -262,6 +262,12 @@ service_account() {
   HOMELAB_UID="$(id -u homelab)"
   HOMELAB_GID="$(id -g homelab)"
   export HOMELAB_UID HOMELAB_GID
+
+  # The group that may talk to Docker, for the rare service that has to:
+  # compose adds it to that container alone, with `group_add`. Nobody is a
+  # member of it.
+  HOMELAB_DOCKER_GID="$(getent group docker | cut -d: -f3)"
+  export HOMELAB_DOCKER_GID
 }
 
 # -- data disk ----------------------------------------------------------------
