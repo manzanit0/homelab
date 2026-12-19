@@ -1,0 +1,13 @@
+# SearXNG settings: defaults, plus the JSON API the agent calls.
+use_default_settings: true
+
+server:
+  # Only the agent talks to this instance, on loopback.
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json

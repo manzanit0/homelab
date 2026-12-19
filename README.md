@@ -145,6 +145,7 @@ away, and beyond that only the services of the groups they are in:
 | `files` | `files`, `office` |
 | `books` | `athenaeum` |
 | `code` | `gitea` |
+| `ai` | `granum` |
 
 That opens the services' addresses and nothing else: not the machine, not
 other people's devices. What is open to everybody is `local.everyone` in
@@ -155,7 +156,7 @@ that the addresses stay out of this public repository. It is JSON, each
 person by the email address they log in to Tailscale with:
 
 ```json
-{"files": ["someone@example.com"], "books": [], "code": []}
+{"files": ["someone@example.com"], "books": [], "code": [], "ai": []}
 ```
 
 To let somebody in: invite them to the tailnet in the admin console, which
@@ -197,6 +198,7 @@ services/<name>/compose.yaml  the service (required)
 services/<name>/serve         how to publish it on the tailnet (optional)
 services/<name>/.env.example  template for its secrets (optional)
 services/<name>/.env          its secrets, on the machine only, git-ignored
+services/granum/              an AI agent; setup.sh has steps of its own for it
 tailscale/main.tf             the tailnet's settings, applied by GitHub Actions
 tools/retag/retag.sh          fixes the tags of the music collection
 tools/gitea-import/import.sh   copies your GitHub repositories to Gitea
@@ -353,6 +355,43 @@ are in `~/music-retag`. `write` needs the disk mounted read-write and
 writable by the user running it, which the `fstab` line above does not
 allow. It saves the tags it replaces in an undo file first, then Navidrome
 picks the changes up on its next scan.
+
+Granum is at `services/granum`, an AI assistant that runs on the machine:
+qwen3 8B on Docker Model Runner, driven by Docker Agent, with a web search
+and OpenStreetMap lookups. It is an OpenAI-compatible API, published at
+`https://granum.<tailnet>.ts.net/v1` with the model name `granum` and no
+key; point a chat app at that. It has no sign-in of its own, so the `ai`
+group is the whole of who can use it.
+
+It is the one service that is more than containers, and `setup.sh` has
+steps of its own for it, after the services are deployed:
+
+- installs Docker Model Runner and downloads the model, 5 GB, once;
+- installs `sbx`, Docker's sandboxes, and creates a `granum` account with
+  its home in `/var/lib/granum`;
+- asks, once, for a Docker username and access token, because `sbx` only
+  works signed in to Docker. The token is typed at a prompt that does not
+  show it and is stored by `sbx` alone. Create one on Docker Hub, under
+  Account settings, Personal access tokens. With no terminal to ask at, the
+  step is skipped with a warning: run the command with `ssh -t`;
+- installs the systemd unit `homelab-granum`, which runs the agent in a
+  sandbox and starts it again when it stops.
+
+The sandbox is a small virtual machine, so the CPU's hardware
+virtualization has to be on in the BIOS setup. The agent's API is on
+`127.0.0.1:8085`; the proxy container in front of it, on `127.0.0.1:8084`,
+is what Tailscale publishes. When `agent.yaml`, `sbxenv.yaml` or the kit
+changes, the next `setup.sh` run makes the sandbox again.
+
+```sh
+systemctl status homelab-granum
+journalctl -u homelab-granum -f
+sudo systemctl restart homelab-granum
+```
+
+If one of those steps fails, every service is still deployed and only the
+agent is down; `setup.sh` says which step and can be run again. More,
+including how to run it on a Mac, in `services/granum/README.md`.
 
 ## Adding a service
 

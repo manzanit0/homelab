@@ -566,6 +566,209 @@ deploy_services() {
   [[ ${#failed[@]} -eq 0 ]] || die "failed to deploy: ${failed[*]}"
 }
 
+# -- granum -------------------------------------------------------------------
+
+# The parts of services/granum that are not containers: the model, which
+# Docker Model Runner serves, and the agent, which runs in a Docker sandbox
+# (sbx) kept up by the systemd unit homelab-granum. Its two containers are
+# deployed with every other service. See services/granum/README.md.
+
+GRANUM_MODEL="ai/qwen3:8B-Q4_K_M"
+# The account the sandbox runs as, and its home. sbx keeps its sandboxes and
+# its Docker sign-in under the home of whoever runs it.
+GRANUM_HOME=/var/lib/granum
+
+# granum_wanted NAMES...: whether this run deploys granum: it is named, or
+# nothing is and so everything is deployed.
+granum_wanted() {
+  [[ -f "$ROOT/services/granum/sbxenv.yaml" ]] || return 1
+  [[ $# -eq 0 ]] && return 0
+  local name
+  for name in "$@"; do
+    [[ "$name" == granum ]] && return 0
+  done
+  return 1
+}
+
+# as_granum CMD...: run CMD as the granum account.
+as_granum() {
+  ( cd "$GRANUM_HOME" && runuser -u granum -- env HOME="$GRANUM_HOME" "$@" )
+}
+
+# granum_model: install Docker Model Runner and download the model, 5 GB,
+# once.
+granum_model() {
+  if docker model version >/dev/null 2>&1; then
+    log "granum: docker model runner already installed"
+  else
+    have apt-get || { warn "granum: not a Debian or Ubuntu host: install Docker Model Runner by hand"; return 1; }
+    log "granum: installing docker model runner"
+    DEBIAN_FRONTEND=noninteractive apt-get update -q || return 1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker-model-plugin || return 1
+  fi
+
+  if docker model inspect "$GRANUM_MODEL" >/dev/null 2>&1; then
+    log "granum: model $GRANUM_MODEL already downloaded"
+  else
+    log "granum: downloading the model $GRANUM_MODEL (5 GB)"
+    docker model pull "$GRANUM_MODEL" || return 1
+  fi
+}
+
+# granum_sbx: install sbx and create the account the sandbox runs as. A
+# sandbox is a small virtual machine, so the CPU has to offer KVM and the
+# account has to be allowed to use it.
+granum_sbx() {
+  if [[ ! -e /dev/kvm ]]; then
+    warn "granum: no /dev/kvm. Turn on hardware virtualization in the BIOS setup; sandboxes need it"
+    return 1
+  fi
+
+  if have sbx; then
+    log "granum: sbx already installed"
+  else
+    have apt-get || { warn "granum: not a Debian or Ubuntu host: install sbx by hand"; return 1; }
+    log "granum: installing sbx"
+    # From Docker's package repository, which installing Docker added.
+    DEBIAN_FRONTEND=noninteractive apt-get update -q || return 1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker-sbx || return 1
+  fi
+
+  if id granum >/dev/null 2>&1; then
+    log "granum: account granum already exists"
+  else
+    log "granum: creating the granum account"
+    useradd --system --user-group --create-home --home-dir "$GRANUM_HOME" \
+      --shell /usr/sbin/nologin granum || return 1
+  fi
+  chmod 750 "$GRANUM_HOME"
+  if getent group kvm >/dev/null 2>&1; then
+    usermod -aG kvm granum || return 1
+  fi
+}
+
+# granum_sign_in: sbx only works signed in to Docker. It keeps the session
+# itself, so this asks once: for a Docker username and an access token,
+# created under Account settings, Personal access tokens on Docker Hub.
+#
+# The token is typed at a prompt that does not show it. It is never an
+# argument or a variable in the environment, so it reaches neither the
+# screen, the shell's history nor the process list, and it is not written
+# anywhere by this script. The prompt reads the terminal, not stdin, which is
+# the script itself when it is piped from curl.
+granum_sign_in() {
+  if as_granum sbx --no-input ls >/dev/null 2>&1; then
+    log "granum: sbx already signed in to Docker"
+    return 0
+  fi
+
+  if ! { : </dev/tty; } 2>/dev/null; then
+    warn "granum: sbx is not signed in to Docker and there is no terminal to ask at. Run setup.sh again from one (ssh -t)"
+    return 1
+  fi
+
+  local user="" token=""
+  log "granum: sbx needs a Docker sign-in, once"
+  printf 'Docker username: ' >/dev/tty
+  IFS= read -r user </dev/tty || true
+  # The prompt is read's own (-p), so that echo is off before it shows: a
+  # token pasted the instant it appears is not shown either.
+  IFS= read -rs -p 'Docker access token (not shown): ' token </dev/tty 2>/dev/tty || true
+  printf '\n' >/dev/tty
+  if [[ -z "$user" || -z "$token" ]]; then
+    warn "granum: no username or token given: sbx is not signed in"
+    return 1
+  fi
+
+  # `printf` is part of bash, so the token is in no command line.
+  if ! printf '%s' "$token" | as_granum sbx --no-input login --username "$user" --password-stdin; then
+    warn "granum: the Docker sign-in failed"
+    return 1
+  fi
+  token=""
+}
+
+# granum_unit: copy what the sandbox is made from into the account's home,
+# and install the systemd unit that runs the agent in it and starts it again
+# when it stops.
+#
+# The copy is what the sandbox mounts as its workspace, so the agent sees
+# those few files and not the service folder, which holds the .env. It is
+# also what tells a change apart: when a copied file differs from the one in
+# the repository, the sandbox is removed and made again, because sbx applies
+# some settings, its ports among them, only when it creates one.
+granum_unit() {
+  if ! have systemctl || [[ ! -d /run/systemd/system ]]; then
+    warn "granum: no systemd: the agent is not started"
+    return 1
+  fi
+
+  local src="$ROOT/services/granum" env="$GRANUM_HOME/env" new changed=0 sbx
+  sbx="$(command -v sbx)" || return 1
+
+  new="$(mktemp -d)" || return 1
+  cp "$src/agent.yaml" "$src/sbxenv.yaml" "$new/" && cp -R "$src/kit" "$new/kit" || { rm -rf "$new"; return 1; }
+  if [[ -d "$env" ]] && diff -rq "$new" "$env" >/dev/null 2>&1; then
+    rm -rf "$new"
+  else
+    changed=1
+    systemctl stop homelab-granum.service 2>/dev/null || true
+    # Nothing to remove on the first run.
+    [[ ! -d "$env" ]] || as_granum "$sbx" --no-input env rm --force "$env" >/dev/null 2>&1 || true
+    rm -rf "$env"
+    mv "$new" "$env" || return 1
+    chown -R granum:granum "$env"
+    chmod -R u=rwX,go= "$env"
+  fi
+
+  # The server binds every interface inside the sandbox so the published
+  # port can reach it; sbxenv.yaml publishes that port on the host's loopback
+  # only, which is why it runs without a key. --force applies the plan in
+  # sbxenv.yaml without asking, as there is nobody to ask.
+  if write_file /etc/systemd/system/homelab-granum.service 644 <<EOF
+# Written by homelab's setup.sh.
+[Unit]
+Description=granum, an AI agent, in a Docker sandbox
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=granum
+Environment=HOME=$GRANUM_HOME
+WorkingDirectory=$env
+ExecStart=$sbx --no-input env run --force . -- serve chat /tmp/agent.yaml --listen 0.0.0.0:8085 --insecure-no-auth
+# Or the server would keep running inside the sandbox.
+ExecStopPost=-$sbx --no-input stop granum
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  then
+    changed=1
+    systemctl daemon-reload
+  fi
+
+  if [[ $changed -eq 1 ]]; then
+    log "granum: starting the agent in its sandbox"
+    systemctl enable homelab-granum.service >/dev/null 2>&1 || return 1
+    systemctl restart homelab-granum.service || return 1
+  else
+    log "granum: agent already set up"
+    systemctl enable --now homelab-granum.service >/dev/null 2>&1 || return 1
+  fi
+}
+
+# granum_agent: everything above, in order. Each step returns on failure by
+# hand: this is called on the left of `||`, where bash ignores `set -e`.
+granum_agent() {
+  granum_model || return 1
+  granum_sbx || return 1
+  granum_sign_in || return 1
+  granum_unit || return 1
+}
+
 # -- main ---------------------------------------------------------------------
 
 install_docker
@@ -586,6 +789,12 @@ export HOMELAB_TAILNET
   || warn "the tailnet has no MagicDNS name; a service that needs its own address will not deploy"
 
 deploy_services "$@"
+
+# After its containers: the agent searches through one of them. A failure
+# here leaves every service deployed and only the agent down.
+if granum_wanted "$@"; then
+  granum_agent || warn "granum: the agent is not running. Fix the above and run setup.sh again; see services/granum/README.md"
+fi
 
 log "done"
 tailscale serve status 2>/dev/null || true

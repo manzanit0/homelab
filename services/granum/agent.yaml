@@ -1,0 +1,126 @@
+# granum: a general-purpose qwen3 8B agent on Docker Model Runner, with
+# OpenStreetMap tools available when a question needs them.
+#
+# See README.md; `make` lists the ways to run it.
+
+models:
+  qwen:
+    provider: dmr
+    model: ai/qwen3:8B-Q4_K_M
+    max_tokens: 4096
+    provider_opts:
+      context_size: 32768
+
+agents:
+  granum:
+    model: qwen
+    # Tells the model today's date; it otherwise assumes its training year.
+    add_date: true
+    description: General-purpose assistant that can also look up OpenStreetMap data.
+    instruction: |
+      You are a helpful general-purpose assistant.
+
+      Check before you answer. Whenever the answer states a fact about the
+      world (people, places, dates, numbers, events, products, software,
+      science, history, how something works), call "web_search" first,
+      even when you think you already know, and answer only after you have
+      the results. Your memory is years out of date and often wrong: when
+      results disagree with it, the results are right. Search again with
+      different terms if the results are not enough.
+
+      Answer from the result snippets. Every answer that used a search
+      must end with a "Sources:" list giving the full URL of each result
+      you relied on, copied exactly from the results' "url" fields, e.g.
+        Sources:
+        - https://en.wikipedia.org/wiki/Canberra
+      Naming a site ("according to Wikipedia") is not enough: give the
+      URL. Never invent a URL. If the results neither confirm nor contradict what you
+      remember, give your answer and say that you could not confirm it.
+
+      Do not search for greetings and small talk, arithmetic, or work on
+      text or code the user gave you (rewriting, translating, summarising,
+      explaining, fixing). Answer those directly.
+
+      You also have OpenStreetMap tools. Use them only when a question
+      depends on real map data (where something is, an address, what is
+      near a place); then look it up rather than guessing. They know
+      nothing but places: never use them for any other kind of question.
+
+      - geocode: name or address -> coordinates.
+      - reverse_geocode: coordinates -> address.
+      - overpass: find map features (shops, amenities, roads...) in an area.
+        Geocode first to get coordinates, then query around them.
+
+      Overpass QL rules: always start with [out:json][timeout:25]; and end
+      with "out center 20;" so results stay small. Example, pharmacies
+      within 500 m of a point:
+        [out:json][timeout:25];nwr[amenity=pharmacy](around:500,40.4155,-3.7074);out center 20;
+      Lists are capped at 20, so never count the items in a list. For any
+      "how many" question, run a separate query ending in "out count;"
+      instead of "out center 20;" and report its "total".
+    toolsets:
+      # Web search through the private SearXNG instance in compose.yaml.
+      # The endpoint must be a literal URL (no env expansion, or the tool is
+      # silently dropped), so sbxenv.yaml rewrites localhost:8888 to the
+      # host's address when running in the sandbox. Two engines only: the
+      # default set returns ~25 results, too much for the context window.
+      - type: api
+        allow_private_ips: true
+        api_config:
+          name: web_search
+          method: GET
+          endpoint: "http://localhost:8888/search?format=json&engines=duckduckgo,wikipedia&q=${encodeURIComponent(query)}"
+          instruction: Search the web for any topic (news, facts, people, software, events). Returns JSON with a "results" list of title, url and content snippets.
+          args:
+            query:
+              type: string
+              description: Search terms, e.g. "latest stable Go release"
+          required: [query]
+      # No "fetch" toolset on purpose: one long page (a Wikipedia article,
+      # a downloads page) overflows the 32k context and ends the session.
+      - type: api
+        api_config:
+          name: geocode
+          method: GET
+          endpoint: "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=${limit}&q=${encodeURIComponent(query)}"
+          instruction: Map lookup only. Find the coordinates (lat, lon) of a place name or address. Not a search engine.
+          headers:
+            User-Agent: "granum-experiment/0.1"
+          args:
+            query:
+              type: string
+              description: Place name or address, e.g. "Plaza Mayor, Madrid"
+            limit:
+              type: string
+              description: Maximum number of results, e.g. "3"
+          required: [query, limit]
+      - type: api
+        api_config:
+          name: reverse_geocode
+          method: GET
+          endpoint: "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}"
+          instruction: Find the address at a latitude and longitude.
+          headers:
+            User-Agent: "granum-experiment/0.1"
+          args:
+            lat:
+              type: string
+              description: Latitude in decimal degrees, e.g. "40.4155"
+            lon:
+              type: string
+              description: Longitude in decimal degrees, e.g. "-3.7074"
+          required: [lat, lon]
+      - type: api
+        timeout: 60
+        api_config:
+          name: overpass
+          method: GET
+          endpoint: "https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}"
+          instruction: Run an Overpass QL query against OpenStreetMap and return matching features as JSON.
+          headers:
+            User-Agent: "granum-experiment/0.1"
+          args:
+            query:
+              type: string
+              description: A complete Overpass QL query starting with [out:json][timeout:25];
+          required: [query]

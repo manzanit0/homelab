@@ -1,0 +1,20 @@
+# syntax=docker/sandbox-kit:3
+# Mixin layered onto the docker-agent sandbox kit: the egress the agent in
+# ../../agent.yaml needs, and nothing else.
+schemaVersion: "3"
+kind: mixin
+displayName: Map tools
+description: Egress for the OpenStreetMap tools and the local model runner.
+version: "0.1.0"
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # geocode / reverse_geocode
+          - nominatim.openstreetmap.org
+          # overpass
+          - overpass-api.de
+          # docker-agent model metadata catalog
+          - models.dev

@@ -1,0 +1,17 @@
+# Changes to compose.yaml for running granum on a Mac, where Docker Desktop
+# has no host networking by default. The Makefile adds this file; setup.sh
+# never does.
+#
+# The proxy goes on a network of its own, publishes its port on the Mac's
+# loopback and reaches the agent through Docker Desktop's name for the host.
+
+services:
+  proxy:
+    network_mode: !reset null
+    ports:
+      - "127.0.0.1:8084:8084"
+    command: !override
+      - python
+      - /proxy.py
+      - --listen=0.0.0.0:8084
+      - --upstream=host.docker.internal:8085

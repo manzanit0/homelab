@@ -1,0 +1,3 @@
+# <https|http> <tailnet port> <local port>
+# Published at https://granum.<tailnet>.ts.net/v1, the proxy in compose.yaml.
+https 443 8084

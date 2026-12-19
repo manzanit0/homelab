@@ -67,6 +67,7 @@ locals {
     files = ["files", "office"]
     books = ["athenaeum"]
     code  = ["gitea"]
+    ai    = ["granum"]
   }
 
   # Whoever runs the tailnet reaches everything.

@@ -1,0 +1,45 @@
+# sbx environment for granum: the agent in a Docker sandbox.
+#
+# On the homelab machine setup.sh runs it as the systemd unit homelab-granum.
+# On a Mac:
+#   make sandbox-tui     # terminal UI
+#   make sandbox-api     # OpenAI-compatible API on 127.0.0.1:8084
+#
+# Needs, on the host: the model in Docker Model Runner, and the containers
+# in compose.yaml.
+schemaVersion: "1"
+name: granum
+agent: docker-agent
+
+# agent.yaml points the search tool at localhost:8888, which inside the
+# sandbox is the sandbox itself. The entrypoint writes a copy that points at
+# the host, /tmp/agent.yaml, then runs docker-agent with `cmd`. Arguments
+# after `sbx env run . --` replace `cmd`.
+entrypoint:
+  - sh
+  - -c
+  - >-
+    sed 's#http://localhost:8888#http://host.docker.internal:8888#'
+    agent.yaml > /tmp/agent.yaml && exec docker-agent "$@"
+  - sh
+# Default: the terminal UI.
+cmd: [run, /tmp/agent.yaml]
+
+# The agent's API (`make sandbox-api`), on the host's loopback only. Chat UIs
+# connect to the proxy on 8084, which forwards here.
+ports:
+  - sandbox: 8085
+    host: 8085
+    hostIP: 127.0.0.1
+
+workspace: ${{ env.fileDir }}
+
+env:
+  # Docker Model Runner on the host; the sandbox has none of its own.
+  MODEL_RUNNER_HOST: http://host.docker.internal:12434
+
+# All v3: sbx refuses to mix v3 kits with v1/v2 kits in one sandbox.
+kits:
+  - docker.io/sbx/docker-agent
+  # Local mixin: egress for the OpenStreetMap tools.
+  - ./kit/map-tools

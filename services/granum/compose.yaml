@@ -1,0 +1,75 @@
+# granum, a local AI assistant: qwen3 8B on Docker Model Runner, driven by
+# Docker Agent. See README.md in this folder.
+#
+# Published at https://granum.<tailnet>.ts.net/v1 (see the `serve` file), an
+# OpenAI-compatible API with no sign-in of its own: the tailnet policy is
+# what decides who reaches it.
+#
+# Only two of its parts are containers, and they are the ones here: SearXNG,
+# the agent's search backend, and the proxy chat UIs connect to. The model
+# and the agent are not: setup.sh installs Docker Model Runner for the first
+# and runs the second in a Docker sandbox, as the systemd unit
+# homelab-granum.
+#
+# On a Mac, for trying it out, the Makefile adds compose.local.yaml.
+
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: granum-searxng
+    restart: unless-stopped
+    # The image's own unprivileged account; it cannot run as another.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?missing from .env}
+    ports:
+      # Loopback only. The agent reaches it from its sandbox, through the
+      # sandbox's route to the host.
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Hides the agent's tool calls from chat UIs; see proxy.py. UIs connect
+  # here, on 8084, which is also the port in the `serve` file. The agent
+  # listens on the host's 127.0.0.1:8085, published there by its sandbox.
+  proxy:
+    image: python:3.13-alpine
+    container_name: granum-proxy
+    restart: unless-stopped
+    # On the host's network, because the agent's port is on the host's
+    # loopback, which a container on a network of its own cannot reach. It
+    # listens on loopback too, so the LAN reaches neither.
+    network_mode: host
+    # It only relays HTTP: no root, no capabilities, no writable filesystem.
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./proxy.py:/proxy.py:ro
+    command:
+      - python
+      - /proxy.py
+      - --listen=127.0.0.1:8084
+      - --upstream=127.0.0.1:8085
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
