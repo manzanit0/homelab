@@ -20,9 +20,15 @@ capabilities:
           - overpass-api.de
           # docker-agent model metadata catalog
           - models.dev
-          # On the host, reached through the sandbox's name for it. Under a
-          # deny-all global policy these need a rule like any other host.
+          # On the host. The agent connects to host.docker.internal, the
+          # sandbox's name for the host, and the policy sees that as
+          # localhost: `sbx policy log` named localhost:12434 when it blocked
+          # the model. Under a deny-all global policy these need a rule like
+          # any other host. Both names are listed, in case sbx stops
+          # translating one into the other.
           # Docker Model Runner, which serves the model:
+          - localhost:12434
           - host.docker.internal:12434
           # SearXNG, the web_search backend:
+          - localhost:8888
           - host.docker.internal:8888
