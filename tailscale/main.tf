@@ -68,6 +68,7 @@ locals {
     books = ["athenaeum"]
     code  = ["gitea"]
     ai    = ["granum"]
+    films = ["jellyfin"]
   }
 
   # Whoever runs the tailnet reaches everything.

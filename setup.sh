@@ -268,6 +268,11 @@ service_account() {
   # member of it.
   HOMELAB_DOCKER_GID="$(getent group docker | cut -d: -f3)"
   export HOMELAB_DOCKER_GID
+
+  # The group that may use the graphics chip, for a service that converts
+  # video on it. Empty on a host without one.
+  HOMELAB_RENDER_GID="$(getent group render | cut -d: -f3 || true)"
+  export HOMELAB_RENDER_GID
 }
 
 # -- data disk ----------------------------------------------------------------

@@ -146,6 +146,7 @@ away, and beyond that only the services of the groups they are in:
 | `books` | `athenaeum` |
 | `code` | `gitea` |
 | `ai` | `granum` |
+| `films` | `jellyfin` |
 
 That opens the services' addresses and nothing else: not the machine, not
 other people's devices. What is open to everybody is `local.everyone` in
@@ -156,7 +157,7 @@ that the addresses stay out of this public repository. It is JSON, each
 person by the email address they log in to Tailscale with:
 
 ```json
-{"files": ["someone@example.com"], "books": [], "code": [], "ai": []}
+{"files": ["someone@example.com"], "books": [], "code": [], "ai": [], "films": []}
 ```
 
 To let somebody in: invite them to the tailnet in the admin console, which
@@ -217,6 +218,7 @@ under [Privileges](#privileges).
 | `HOMELAB_DATA` | The data disk, `/mnt/Datos`. |
 | `HOMELAB_UID`, `HOMELAB_GID` | The `homelab` account, for `user:`. |
 | `HOMELAB_DOCKER_GID` | The `docker` group, for the `group_add:` of a service that has to talk to Docker. Only `monitor` does. |
+| `HOMELAB_RENDER_GID` | The `render` group, for the `group_add:` of a service that uses the graphics chip. Only `jellyfin` does. |
 | `HOMELAB_TAILNET` | The tailnet's DNS suffix, so a service that has to know its own address can write `<name>.${HOMELAB_TAILNET}`. |
 
 A service with passwords keeps them in `services/<name>/.env`, which
@@ -356,6 +358,23 @@ are in `~/music-retag`. `write` needs the disk mounted read-write and
 writable by the user running it, which the `fstab` line above does not
 allow. It saves the tags it replaces in an undo file first, then Navidrome
 picks the changes up on its next scan.
+
+Jellyfin is at `services/jellyfin`, a media server for the films, in the
+browser and in the Jellyfin apps on a phone or a TV. It listens on
+`127.0.0.1:9006` and is published at `https://jellyfin.<tailnet>.ts.net/`, so
+a device that plays from it has to be on the tailnet. Its database is in
+`/mnt/Datos/jellyfin`, and the films are read, never written, from the folder
+`MOVIES_FOLDER` in its `.env`: `/mnt/Heritage/Peliculas`, on the same USB
+disk as the music. After plugging that disk back in:
+`sudo mount -a && sudo docker restart jellyfin`.
+
+Two things are set up once, in the browser:
+
+- Straight after the first deploy, open the page and create the admin. Add a
+  library of type Movies with the folder `/media/movies`.
+- To convert video on the graphics chip: Dashboard, Playback, Transcoding,
+  choose "Video Acceleration API (VAAPI)" with the device
+  `/dev/dri/renderD128`.
 
 Beszel is at `services/monitor`, a dashboard of how the machine and every
 container are doing: CPU, memory, disks, network and temperatures, with

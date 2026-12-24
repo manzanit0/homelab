@@ -1,0 +1,63 @@
+# Jellyfin, a media server: it plays the films in the browser and in the
+# Jellyfin apps on a phone or a TV. https://jellyfin.org
+#
+# Published at https://jellyfin.<tailnet>.ts.net/ (see the `serve` file).
+#
+# The films are the folder MOVIES_FOLDER, set in .env, which setup.sh creates
+# from .env.example. Jellyfin only reads it. Its own database and settings are
+# in $HOMELAB_DATA/jellyfin/config, its cache, transcodes among it, in
+# $HOMELAB_DATA/jellyfin/cache.
+#
+# There is no account to begin with: whoever opens the page first creates the
+# admin account, so do that straight after the first deploy.
+
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:12
+    container_name: jellyfin
+    restart: unless-stopped
+    # The unprivileged `homelab` account that setup.sh creates, not root, with
+    # no Linux capabilities and no way to gain any. The `render` group is for
+    # the graphics device below.
+    user: "${HOMELAB_UID:?deploy with setup.sh}:${HOMELAB_GID:?deploy with setup.sh}"
+    group_add:
+      - "${HOMELAB_RENDER_GID:?this machine has no render group}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The graphics chip, to convert video a player cannot play as it is. It
+    # still has to be turned on in Jellyfin: see README.md.
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    environment:
+      JELLYFIN_PublishedServerUrl: https://jellyfin.${HOMELAB_TAILNET:?deploy with setup.sh}
+    ports:
+      # Loopback only: the LAN cannot reach it, `tailscale serve` does. The
+      # local port must match the one in the `serve` file.
+      - "127.0.0.1:9006:8096"
+    volumes:
+      - ${HOMELAB_DATA:?deploy with setup.sh}/jellyfin/config:/config
+      - ${HOMELAB_DATA:?deploy with setup.sh}/jellyfin/cache:/cache
+      # Read-only. When the folder is missing, because its disk is not
+      # mounted, the container fails to start: otherwise Docker would create
+      # an empty folder in its place and Jellyfin would show an empty library.
+      - type: bind
+        source: ${MOVIES_FOLDER:?missing from .env}
+        target: /media/movies
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8096/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # A new major version migrates the database before it answers, and the
+      # watchdog must not restart it halfway.
+      start_period: 10m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
